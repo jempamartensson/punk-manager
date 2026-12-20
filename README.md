@@ -87,6 +87,14 @@ first. The config is `$OCIO`, else `"ocio"` in `punk_manager.json`, else Houdini
 something changes or renders, ACES views are drawn through a table, mostly within one 8-bit step; the
 exact picture follows when the render is done. Saved EXRs stay linear. Check: `tests/display_check.py`.
 
+**Film** is in the same menu (Punk Ray only). A film stock is rendered, so picking one starts new servers and the
+old picture stays until every pass is on it; the **Print** it is shown on changes without a render. The stocks
+are those in `$PUNKRAY_FILM_DIR` and Punk Ray's own synthetic ones. The looks are made by Punk Ray's
+`tools/filmsim`; set `"filmSim"` to that folder if the app doesn't find it. On film, a tint in the comp (≈) is only
+roughly what the light would do, and Save EXR writes the film's layer exposures (`live_comp.film.*`), which
+need the film look to be seen right. Grain, halation and sharpness aren't shown. The choice is kept with the
+comp settings, not in the shot. Checks: `tests/film_app.py`, `tests/film_groups.py`.
+
 ### Live rendering (render servers)
 
 ```sh
@@ -159,7 +167,7 @@ Renderer names for `"renderer"` are usdrecord's `--renderer` choices
   "renderer": "",
   "imageWidth": 1920,
   "usdrecord": ["usdrecord"],
-  "ocio": "", "ocioDisplay": "", "ocioView": "",
+  "ocio": "", "ocioDisplay": "", "ocioView": "", "filmSim": "",
   "imageViewer": []
 }
 ```

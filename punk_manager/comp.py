@@ -97,6 +97,7 @@ class State:
     def __init__(self):
         self.layers = {}      # group name -> Layer, in the order shown
         self.passes = {}      # pass name -> {"on": bool, "solo": bool}
+        self.look = {}        # the chosen {"film", "print"} or {"display", "view"}; empty: never chosen
 
     def set_groups(self, groups):
         """groups: [(name, [light paths])]. Keeps the settings of groups that stay."""
@@ -139,8 +140,11 @@ class State:
         return out
 
     def to_json(self):
-        return {"layers": {n: l.to_json() for n, l in self.layers.items() if l.adjusted() or l.split},
-                "passes": self.passes}
+        out = {"layers": {n: l.to_json() for n, l in self.layers.items() if l.adjusted() or l.split},
+               "passes": self.passes}
+        if self.look:
+            out["look"] = self.look
+        return out
 
     def pass_shown(self, name):
         solo = any(p.get("solo") for p in self.passes.values())
@@ -167,6 +171,7 @@ class State:
         for name, d in (data.get("layers") or {}).items():
             self.layers.setdefault(name, Layer(name)).from_json(d)
         self.passes = dict(data.get("passes") or {})
+        self.look = dict(data.get("look") or {})
 
 
 def reconstruct(groups, gains):
@@ -262,7 +267,8 @@ def heat(x):
 
 
 def write_exr(path, rgb, alpha, meta=None, space="Rec.709"):
-    """The comp as a half-float EXR: linear, premultiplied RGBA."""
+    """The comp as a half-float EXR: linear, premultiplied RGBA. A space that
+    isn't a colour (film layers) gets no chromaticities."""
     try:
         import OpenImageIO as oiio
     except ImportError:
@@ -271,7 +277,8 @@ def write_exr(path, rgb, alpha, meta=None, space="Rec.709"):
     h, w = rgb.shape[:2]
     spec = oiio.ImageSpec(w, h, 4, oiio.HALF)
     spec.attribute("compression", "zip")
-    spec.attribute("chromaticities", oiio.TypeDesc("float[8]"), CHROMATICITIES[space])
+    if space in CHROMATICITIES:
+        spec.attribute("chromaticities", oiio.TypeDesc("float[8]"), CHROMATICITIES[space])
     if meta:
         spec.attribute(exrmeta.KEY, json.dumps(meta, sort_keys=True))
     pixels = np.ascontiguousarray(np.concatenate([rgb, alpha[..., None]], axis=2).astype(np.float32))

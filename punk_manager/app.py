@@ -15,6 +15,7 @@ picture at once, without a render; "To light" moves it onto the light.
 """
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -23,7 +24,7 @@ try:
 except ImportError:  # an older USD build's Qt
     from PySide2 import QtCore, QtGui, QtWidgets
 
-from . import comp, config as cfgmod, display, passes, parts, session
+from . import comp, config as cfgmod, display, film as filmmod, passes, parts, session
 from .view import Canvas, _rotation, _translation
 
 VIEWS = ("Comp", "Unadjusted", "Beauty", "Beauty - unadjusted", "Comp - unadjusted")
@@ -42,6 +43,8 @@ class PassRun:
         self.msg = None          # the image message the images belong to
         self.aov_specs = None    # what its server was asked for
         self.no_alpha = False    # it should lie over another pass but has no alpha
+        self.film = None         # the film (its file) its server renders on
+        self.next = None         # (images, msg, no_alpha) on a new film, until every pass has them
 
 
 class WipeCanvas(Canvas):
@@ -135,6 +138,12 @@ class LayerRow(QtWidgets.QWidget):
         self.tint.setStyleSheet("background: rgb(%d,%d,%d); border: 1px solid #555;" % tuple(c))
         self.to_light.setEnabled(l.stops != 0.0 or tuple(l.tint) != (1.0, 1.0, 1.0))
 
+    def set_film(self, on):
+        """On film a tint is further from what the light would do."""
+        self.tint.setText("\u2248" if on else "")
+        self.tint.setToolTip("Tint in the comp. On film this is only roughly what the light would do:\n"
+                             "To light renders it, and the colour will shift a little." if on else "Tint in the comp")
+
     def _on(self, v):
         self.layer.on = v
         self.changed.emit()
@@ -166,6 +175,15 @@ class Window(QtWidgets.QMainWindow):
         self.width_, self.device = width, device
         self.space = comp.working_space(cfg)
         self.displays = display.Displays(cfg, self.space)
+        self.films = filmmod.Films(cfg, shot)
+        # Film (4.5). displays.look always belongs to the images on screen. While
+        # the passes change to another film, `look` is the one that comes with it.
+        self.film = None          # the film the servers are asked for (its file)
+        self.shown_film = None    # the film of the images on screen
+        self.look = self.displays.look
+        self._making = None       # (film, print, future): a look being made
+        self._film_failed = None  # why the servers on a new film gave up
+        self._maker = ThreadPoolExecutor(1)
         self.state = comp.State()
         self.state_path = os.path.splitext(lighting_path)[0] + ".comp.json"
         self.groups, self.aov_names, self.aov_specs = [], {}, []
@@ -187,6 +205,7 @@ class Window(QtWidgets.QMainWindow):
         self.setCentralWidget(self.canvas)
         self.canvas.dragged.connect(self.on_drag)
         self.canvas.drag_changed.connect(self.on_drag_changed)
+        self.rows = {}
         self._build_toolbar()
         self._build_docks()
         self.status = QtWidgets.QLabel()
@@ -194,6 +213,7 @@ class Window(QtWidgets.QMainWindow):
         self.resize(1400, 860)
 
         self.state.load(self.state_path)
+        self._first_look()
         self.read_lights()   # drops the settings of lights that are gone
         for r in self.runs:
             p = self.state.passes.setdefault(r.name, {})
@@ -250,8 +270,6 @@ class Window(QtWidgets.QMainWindow):
         bar.addWidget(QtWidgets.QLabel("  Colour "))
         self.look_button = QtWidgets.QToolButton()
         self.look_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        self.look_button.setToolTip("How the picture's colours are shown. Saved EXRs stay linear.\n"
-                                    "Config: %s" % (self.displays.path or "none"))
         self.look_menu = QtWidgets.QMenu(self)
         self.look_button.setMenu(self.look_menu)
         self._fill_looks()
@@ -263,36 +281,166 @@ class Window(QtWidgets.QMainWindow):
         self.save_action.triggered.connect(lambda *_: self.save_comp())
 
     def _fill_looks(self):
-        """The current display's views, then the other displays with theirs."""
-        now, menu = self.displays.look, self.look_menu
+        """The current display's views, the other displays with theirs, and film."""
+        now, menu = self.look, self.look_menu
         for a in menu.actions():
             if a.menu():
                 a.menu().deleteLater()
         menu.clear()
+        screens = self.displays.displays()
+        screen = now.display if not now.film and now.display in screens else \
+            (self.state.look.get("display") or screens[0])
+        if screen not in screens:
+            screen = screens[0]
 
-        def add(to, name):
+        def add(to, text, on, go):
+            a = to.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(on)
+            a.triggered.connect(lambda *_: go())
+
+        def add_views(to, name):
             for v in self.displays.views(name):
-                a = to.addAction(v)
-                a.setCheckable(True)
-                a.setChecked((name, v) == (now.display, now.view))
-                a.triggered.connect(lambda *_, n=name, v=v: self.set_look(n, v))
-        menu.addSection(now.display)
-        add(menu, now.display)
-        others = [n for n in self.displays.displays() if n != now.display]
-        if others:
+                add(to, v, not now.film and (name, v) == (now.display, now.view),
+                    lambda v=v: self.set_look(name, v))
+
+        def add_films(to, films):
+            for s in films:
+                tungsten = s.tungsten and "tungsten" not in s.title.lower()
+                add(to, s.title + (" (tungsten)" if tungsten else ""), now.film is s,
+                    lambda s=s: self.set_film(s.name))
+        menu.addSection(screen)
+        add_views(menu, screen)
+        if len(screens) > 1:
             menu.addSection("Other displays")
-        for name in others:
-            add(menu.addMenu(name), name)
-        self.look_button.setText(now.view)
+        for name in screens:
+            if name != screen:
+                add_views(menu.addMenu(name), name)
+        menu.addSection("Film")
+        if self._no_film():
+            menu.addAction("Film: " + self._no_film()).setEnabled(False)
+        else:
+            top, rest = self.films.menu()
+            add_films(menu, top)
+            if rest:
+                add_films(menu.addMenu("More films"), rest)
+            prints = menu.addMenu("Print")
+            prints.setEnabled(bool(now.film and now.print))
+            for s in self.films.prints() if now.film and now.print else ():
+                add(prints, s.title, now.print is s, lambda s=s: self.set_film(now.film.name, s.name))
+        self.look_button.setText(now.title)
+        self.look_button.setToolTip(
+            "How the picture's colours are shown. Saved EXRs stay linear.\n" +
+            ("The passes are rendered on this film. Changing only the print needs no render."
+             if now.film else "Config: %s" % (self.displays.path or "none")))
+        self.exp_spin.setToolTip(
+            "Exposure of the film, before its curves: it changes contrast and colour too" if now.film else
+            "Display exposure: the view only")
+        for row in self.rows.values():
+            row.set_film(bool(now.film))
+
+    def _no_film(self):
+        """Why film can't be chosen, or None."""
+        return self.films.problem or (None if self.camera else "the shot has no camera")
+
+    def _first_look(self):
+        """What was chosen the last time, else the film the shot's camera is on."""
+        want = dict(self.state.look)
+        if not want:
+            stock = passes.camera_film(self.stage, self.camera)
+            if stock is not None:
+                want = {"film": stock or "punkray_synthetic_negative"}
+        try:
+            if "film" in want:
+                if self._no_film():
+                    raise RuntimeError(self._no_film())
+                self.look = self.films.look(*self.films.find(want["film"], want.get("print")))
+                self.film = self.shown_film = self.look.film.path
+            elif want.get("display") in self.displays.displays() and \
+                    want.get("view") in self.displays.views(want["display"]):
+                self.look = self.displays.make(want["display"], want["view"])
+            self.displays.look = self.look
+        except RuntimeError as e:
+            text = "Film: %s" % e if "film" in want else "Colour: %s" % e
+            self.displays.problem = "; ".join(t for t in (self.displays.problem, text) if t)
+        self._fill_looks()
 
     def set_look(self, name, view):
+        """A view of the colour config, for the normal sensor."""
+        self._making = None
         try:
-            self.displays.choose(name, view)
+            look = self.displays.make(name, view)
         except RuntimeError as e:
             self.statusBar().showMessage("Colour: %s" % e, 10000)
-        self.dirty = True
+        else:
+            self._use_look(look, {"display": name, "view": view})
         # Not now: this can be the click on one of the menu's own actions.
         QtCore.QTimer.singleShot(0, self._fill_looks)
+
+    def set_film(self, name, print_=None):
+        """A film stock, and the print it is shown on (None: the film's own).
+        The look is made beside the window; pump() takes it from there."""
+        try:
+            if self._no_film():
+                raise RuntimeError(self._no_film())
+            film, print_ = self.films.find(name, print_)
+        except RuntimeError as e:
+            self.statusBar().showMessage("Film: %s" % e, 10000)
+        else:
+            self._making = (film, print_, self._maker.submit(self.films.look, film, print_))
+        QtCore.QTimer.singleShot(0, self._fill_looks)
+
+    def _look_made(self):
+        film, print_, future = self._making
+        self._making = None
+        try:
+            look = future.result()
+        except Exception as e:
+            self.statusBar().showMessage("Film: %s" % e, 10000)
+            return
+        self._use_look(look, {"film": film.name, "print": print_.name if print_ else None})
+        self._fill_looks()
+
+    def _use_look(self, look, chosen=None):
+        """Show this look, once there are images for it: another film needs new
+        servers, and until all passes have an image on it the old picture stays."""
+        self.look = look
+        if chosen is not None:
+            self.state.look = chosen
+            self._save_timer.start(400)
+        film = look.film.path if look.film else None
+        if film == self.shown_film:
+            self.displays.look = look
+        if film != self.film:
+            self.film, self._film_failed = film, None
+            self.sync_sessions()
+        self.dirty = True
+
+    def _change_film(self):
+        """Every live pass on the new film at once, or back when its servers fail."""
+        if self.film == self.shown_film:
+            return
+        live = self.live_runs()
+        if self._film_failed:
+            text, self._film_failed = self._film_failed, None
+            print("Film: " + text, flush=True)
+            self._use_look(self.displays.look, self._look_json(self.displays.look))
+            self.statusBar().showMessage("Film: back to %s: %s" % (self.look.title, text), 15000)
+        elif all(r.next for r in live):
+            for r in live:
+                (r.images, r.msg, r.no_alpha), r.next = r.next, None
+            self.shown_film, self.displays.look = self.film, self.look
+            self.shown = {}
+            self.dirty = True
+        else:
+            return
+        self._fill_looks()
+
+    @staticmethod
+    def _look_json(look):
+        if look.film:
+            return {"film": look.film.name, "print": look.print.name if look.print else None}
+        return {"display": look.display, "view": look.view}
 
     def _build_docks(self):
         self.pass_list = QtWidgets.QListWidget()
@@ -324,7 +472,6 @@ class Window(QtWidgets.QMainWindow):
         d.setWidget(box)
         self.addDockWidget(QtCore.Qt.RightDockWidgetArea, d)
         self.light_dock = d
-        self.rows = {}
 
     def _fill_passes(self):
         self.pass_list.blockSignals(True)
@@ -357,6 +504,8 @@ class Window(QtWidgets.QMainWindow):
                 row.changed.connect(self._layers_changed)
                 self.layer_rows.addWidget(row)
                 self.rows[name, pname] = row
+        for row in self.rows.values():
+            row.set_film(bool(self.look.film))
         self.layer_rows.addStretch(1)
 
     def _touch(self, *_):
@@ -434,29 +583,35 @@ class Window(QtWidgets.QMainWindow):
             return None
         if path is None:
             d = os.path.join(cfgmod.output_dir(self.cfg, self.shot), "live_comp")
+            name = "live_comp.film.v%03d.%04d.exr" if self.shown_film else "live_comp.v%03d.%04d.exr"
             v = 1
-            while os.path.exists(os.path.join(d, "live_comp.v%03d.%04d.exr" % (v, int(self.frame)))):
+            while os.path.exists(os.path.join(d, name % (v, int(self.frame)))):
                 v += 1
-            path = os.path.join(d, "live_comp.v%03d.%04d.exr" % (v, int(self.frame)))
+            path = os.path.join(d, name % (v, int(self.frame)))
         rgb, alpha = comp.over(self._stack(0))
+        look = self.displays.look   # of the images on screen, also while the film changes
+        space = filmmod.SPACE if look.film else self.space
         meta = {
             "version": 1, "kind": "comp", "stage": os.path.abspath(self.shot),
             "lightingLayer": os.path.abspath(self.lighting_path), "frame": int(self.frame),
             "camera": self.camera, "renderer": self.cfg.get("renderer") or "default",
-            "renderedAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "colorSpace": self.space,
+            "renderedAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "colorSpace": space,
             "passes": [dict(r.pdef, spp=r.msg["spp"], converged=bool(r.msg["converged"])) for r in shown],
-            "comp": self.state.to_json(),
+            "comp": dict(self.state.to_json(), look=self._look_json(look)),
         }
+        if look.film:
+            meta["film"] = {"stock": look.film.name, "print": look.print.name if look.print else None}
         if self.matrix is not None and not np.array_equal(self.matrix, self.home):
             meta["cameraMatrix"] = [float(v) for v in self.matrix.reshape(16)]
         try:
-            comp.write_exr(path, rgb, alpha, meta, self.space)
+            comp.write_exr(path, rgb, alpha, meta, space)
         except (OSError, RuntimeError) as e:
             self.statusBar().showMessage("Not saved: %s" % e, 10000)
             return None
         rough = [r.name for r in shown if not r.msg["converged"]]
-        self.statusBar().showMessage("Saved %s%s" % (
-            path, " (%s still rendering)" % ", ".join(rough) if rough else ""), 10000)
+        self.statusBar().showMessage("Saved %s%s%s" % (
+            path, " (%s still rendering)" % ", ".join(rough) if rough else "",
+            ". These are film layers: other programs need the film look to show them" if look.film else ""), 10000)
         return path
 
     def live_runs(self):
@@ -470,13 +625,15 @@ class Window(QtWidgets.QMainWindow):
             if r not in live and r.session:
                 self._drop_notifier(r)
                 r.session.close()
-                r.session, r.images, r.msg, r.structure = None, None, None, None
+                r.session, r.images, r.msg, r.structure, r.next = None, None, None, None, None
         for i, r in enumerate(live):
             # Every pass but the one at the bottom lies over another: its
             # domes light it but the camera doesn't see them.
             hide = i < len(live) - 1
-            text = passes.live_layer_text(self.stage, self.layer, self.groups, hide)
-            structure = (tuple((g, tuple(p)) for g, p in self.groups), hide)
+            text = passes.live_layer_text(self.stage, self.layer, self.groups, hide, self.camera, self.film)
+            structure = (tuple((g, tuple(p)) for g, p in self.groups), hide, self.film)
+            if r.film != self.film:
+                r.film, r.next = self.film, None
             if r.session is None:
                 mask = parts.pass_mask(self.stage, r.pdef["prims"], self.camera) if r.pdef["prims"] else []
                 r.session = session.Session(self.cfg, self.shot, r.name, mask, self.camera, self.frame,
@@ -488,11 +645,12 @@ class Window(QtWidgets.QMainWindow):
                 r.structure = structure
                 r.session.start()
             elif structure != r.structure or restart:
-                # Groups and hidden domes only reach the renderer in the layer
+                # Groups, hidden domes and film only reach the renderer in the layer
                 # a server starts with, so these need a new server.
                 r.session.set_settings(aovs=self.aov_specs)
                 r.session.set_layer(text)
                 r.structure = structure
+                self._drop_notifier(r)   # its socket closes now
                 r.session.restart()
             else:
                 r.session.set_layer(text)
@@ -584,6 +742,9 @@ class Window(QtWidgets.QMainWindow):
                     self._session_event(r, ev)
             if fresh:
                 self._read(r)
+        if self._making and self._making[2].done():
+            self._look_made()
+        self._change_film()
         if self.dirty:
             self.recompute()
         self.update_status()
@@ -600,6 +761,8 @@ class Window(QtWidgets.QMainWindow):
                 self.up = np.array([0, 0, 1.0] if hello.get("upAxis") == "Z" else [0, 1.0, 0])
         elif ev["state"] == "failed":
             print("%s: %s" % (r.name, ev["message"]), flush=True)
+            if self.film != self.shown_film:
+                self._film_failed = "%s: %s" % (r.name, ev["message"])
 
     def _read(self, r):
         names = ["color", "primId"] + list(self.aov_names.values())
@@ -610,12 +773,15 @@ class Window(QtWidgets.QMainWindow):
         groups = {key: images[name][..., :3] for key, name in self.aov_names.items()}
         ids = images["primId"].reshape(images["color"].shape[:2])
         color = np.array(images["color"])
-        r.no_alpha = False
+        no_alpha = False
         if r.structure and r.structure[1]:   # lies over another pass
             comp.fix_empty(color, ids)
-            r.no_alpha = comp.opaque_background(color, ids)
-        r.images = {"color": color, "groups": groups, "ids": ids}
-        r.msg = r.session.last_image
+            no_alpha = comp.opaque_background(color, ids)
+        got = ({"color": color, "groups": groups, "ids": ids}, r.session.last_image, no_alpha)
+        if r.film != self.shown_film:
+            r.next = got      # not with the look on screen: _change_film
+            return
+        r.images, r.msg, r.no_alpha = got
         self.dirty = True
 
     def _gains(self, r, adjusted):
@@ -711,6 +877,8 @@ class Window(QtWidgets.QMainWindow):
 
     def update_status(self):
         bits = []
+        if self._making or self.film != self.shown_film:
+            bits.append("Changing to %s\u2026" % (self._making[0].title if self._making else self.look.title))
         for r in self.runs:
             s = r.session
             if not s:
@@ -805,6 +973,7 @@ class Window(QtWidgets.QMainWindow):
     def closeEvent(self, e):
         self.timer.stop()
         self._exact.stop()
+        self._maker.shutdown(wait=False)
         self._save_timer.stop()
         try:
             self.state.save(self.state_path)

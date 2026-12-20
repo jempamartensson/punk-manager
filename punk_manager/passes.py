@@ -212,10 +212,12 @@ def group_aovs(groups, images):
     return specs, names
 
 
-def live_layer_text(stage, layer, groups, hide_domes=False):
+def live_layer_text(stage, layer, groups, hide_domes=False, camera=None, film=None):
     """The lighting layer as a live pass's server gets it: the file's content
     plus each light's group, and, for a pass that lies over another, domes
-    the camera doesn't see (so the pass has an alpha; Punk Ray patch 196)."""
+    the camera doesn't see (so the pass has an alpha; Punk Ray patch 196).
+    film: the stock file the camera records on (4.5); without one, a camera that
+    the shot has on film gets the normal sensor."""
     tmp = Sdf.Layer.CreateAnonymous(".usda")
     tmp.TransferContent(layer)
     for group, paths in groups:
@@ -231,7 +233,24 @@ def live_layer_text(stage, layer, groups, hide_domes=False):
                 a = spec.attributes.get("visibleInPrimaryRay") or Sdf.AttributeSpec(
                     spec, "visibleInPrimaryRay", Sdf.ValueTypeNames.Bool)
                 a.default = False
+    sensor = {"pbrt:sensor": "film", "pbrt:filmStock": film} if film else \
+        {"pbrt:sensor": "cie1931"} if camera_film(stage, camera) is not None else {}
+    for name, value in sensor.items() if camera else ():
+        spec = Sdf.CreatePrimInLayer(tmp, camera)
+        a = spec.attributes.get(name) or Sdf.AttributeSpec(
+            spec, name, Sdf.ValueTypeNames.Token if name == "pbrt:sensor" else Sdf.ValueTypeNames.String)
+        a.default = value
     return tmp.ExportToString()
+
+
+def camera_film(stage, camera):
+    """The film stock the shot itself has on the camera ("": the renderer's
+    default one), or None when it isn't a film camera."""
+    prim = stage.GetPrimAtPath(camera) if camera else None
+    if not prim or str(prim.GetAttribute("pbrt:sensor").Get() if prim.HasAttribute("pbrt:sensor") else "") != "film":
+        return None
+    a = prim.GetAttribute("pbrt:filmStock")
+    return str(a.Get() or "") if a else ""
 
 
 def add_light_exposure(stage, path, stops, frame=None):

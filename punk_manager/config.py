@@ -44,6 +44,9 @@ DEFAULTS = {
     "ocio": "",
     "ocioDisplay": "",
     "ocioView": "",
+    # Film looks (film.py): Punk Ray's tools/filmsim folder. Empty: looked for next to
+    # the renderer's build.
+    "filmSim": "",
     # Camera prim path. Empty means usdview's current camera, else usdrecord's default.
     "camera": "",
     "imageWidth": 1920,

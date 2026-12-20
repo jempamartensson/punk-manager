@@ -52,14 +52,16 @@ def _apply(cpu, rgb, gain, out8):
 
 
 class Look:
-    """One view of one display, for images in the renderer's working space."""
+    """One view of one display, for images in the config's colour space `source`.
+    table: bake one to draw with while things change, if the view needs it."""
+    film = None     # the film.Stock the images must be rendered on (film.FilmLook)
 
-    def __init__(self, config, source, display, view):
-        self.display, self.view = display, view
+    def __init__(self, config, source, display, view, table=True):
+        self.display, self.view, self.title = display, view, view
         p = config.getProcessor(ocio.DisplayViewTransform(source, display, view))
         self._exact = p.getOptimizedCPUProcessor(ocio.BIT_DEPTH_F32, ocio.BIT_DEPTH_UINT8, ocio.OPTIMIZATION_DEFAULT)
         self._table = None
-        if any(type(t).__name__ not in CHEAP for t in p.createGroupTransform()):
+        if table and any(type(t).__name__ not in CHEAP for t in p.createGroupTransform()):
             self._table = self._bake(config, p.getOptimizedCPUProcessor(
                 ocio.BIT_DEPTH_F32, ocio.BIT_DEPTH_F32, ocio.OPTIMIZATION_DEFAULT))
 
@@ -92,7 +94,7 @@ class Look:
 
 class PlainLook:
     """sRGB without tone mapping, for when there is no OpenColorIO."""
-    display, view, approximate = "sRGB", PLAIN, False
+    display, view, title, approximate, film = "sRGB", PLAIN, PLAIN, False, None
 
     def __init__(self, space):
         self.space = space
@@ -155,15 +157,21 @@ class Displays:
         return Look(self.config, self._source, display, view)
 
     def displays(self):
-        return list(self.config.getDisplays()) if self.config else [self.look.display]
+        return list(self.config.getDisplays()) if self.config else [PlainLook.display]
 
     def views(self, display):
-        return list(self.config.getViews(display)) if self.config else [self.look.view]
+        return list(self.config.getViews(display)) if self.config else [PLAIN]
+
+    def make(self, display, view):
+        """The look of one of the config's views. RuntimeError when it can't be made."""
+        now = self.look
+        if not self.config or (not now.film and (display, view) == (now.display, now.view)):
+            return now if not now.film else PlainLook(self.space)
+        try:
+            return Look(self.config, self._source, display, view)
+        except ERRORS as e:
+            raise RuntimeError(str(e))
 
     def choose(self, display, view):
         """Raises RuntimeError, and keeps the look there was, when the config can't make it."""
-        if self.config and (display, view) != (self.look.display, self.look.view):
-            try:
-                self.look = Look(self.config, self._source, display, view)
-            except ERRORS as e:
-                raise RuntimeError(str(e))
+        self.look = self.make(display, view)

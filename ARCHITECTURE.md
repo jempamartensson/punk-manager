@@ -456,9 +456,9 @@ keeps writing the linear comp.
 - **Check:** the app's pixels against `ocioconvert`-style results from the same config within one
   8-bit step, a grey ramp and primaries by eye, and the film view against `filmsim.py` with grain,
   halation and sharpness off.
-- **Steps:** (1) OCIO views with the table, (2) film looks: designed in 4.5, (3) the develop step.
+- **Steps:** (1) OCIO views with the table, (2) film looks: 4.5, built, (3) the develop step.
 
-### 4.5 Film looks design (2026-12-20): for Jens to agree before any code
+### 4.5 Film looks design (2026-12-20; agreed and built)
 
 **What it delivers.** The Colour menu gets film: pick a film stock and a print stock, and the comp is
 rendered on that film and shown as that print, live, with the light panel working as before. Grain,
@@ -528,11 +528,12 @@ two stocks can't be added); film in `punk-manager view`; film in `punk-manager r
 **Steps.** (1) Stocks, the look and its cache in `display.py`; (2) the sensor in the live layer, and all
 passes changing together; (3) the menu, "≈", remembering; (4) the EXR; (5) measurements into section 6.
 
-**Questions.**
-1. The film is the app's choice, not written to the shot's camera (proposed). Final frames from
-   `punk-manager render` then stay ACEScg. Enough for now, or should there be a "Set on camera"?
-2. Should the menu list every stock (20 real, 2 synthetic), or just the four Vision3 and three or
-   four reversals at the top with the rest under "More"? Proposed: the second.
+**Agreed (Jens, 2026-12-20).** The film is only the app's choice: it isn't written to the shot's camera,
+and final frames from `punk-manager render` stay ACEScg. The menu has the Vision3 stocks and the
+reversals at the top and the rest under "More films".
+
+**As built, different from above:** without `"filmSim"` the app also looks for `tools/filmsim` in the source
+tree that a linked Punk Ray install belongs to.
 
 ## 5. Open questions for Jens
 
@@ -757,3 +758,15 @@ PERFPLAN.)
   - Punk Ray's `lightgroup_aovs.py` with a film camera (glass, metal, an emissive ball, a volume) adds up
     too, CPU and GPU. husk converts its files to Rec.709, which is wrong for film layers (it makes
     some negative); `punk-serve` doesn't.
+
+- **2026-12-20, film looks (4.5).** `punk_manager/film.py` (stocks, looks and their cache), the app's menu and
+  the change of all passes at once. `tests/film_app.py` (offscreen, test shot, two passes, 320 wide, 32 spp),
+  on CPU, and its `switch` part on the GPU (8060S):
+  - Film picked to the first picture on it: 1.4 s, look and new servers included (CPU; small shot).
+    Another print: 0.76 s the first time, no render.
+  - No picture on the way there or back had the wrong look (with the pairing taken out, the check fails).
+    Back on the normal sensor the picture is identical to the first.
+  - A killed server comes back on film. Servers that can't start on film: back to the old look in 0.6 s.
+  - The saved EXR through `filmsim.py`: 99% of pixels within 2.7 eight-bit steps of the screen, worst 6.4.
+  - `comp_check`, `comp_flicker` (20 edits, worst 0.5%), `display_check` and `film_groups` still pass.
+  - **Not tested** on a real display, or on a heavy shot, where new servers take longer.
