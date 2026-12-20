@@ -914,3 +914,14 @@ PERFPLAN.)
   - **On the GPU the renderer crashes when a drag starts** (Punk Ray's FIX.md, 3). Use `--device cpu` for this scene.
   - Missing in the app: a camera menu (the scene has 21), and a server only knows the camera it started with,
     because the pass's mask holds no other.
+
+- **2026-12-20, drags on a heavy scene.** Punk Ray starts again at most every 0.1 s, but didn't wait for a picture: when the first
+  one takes longer than that, moves that keep coming cancelled every render. `punk-serve` now holds camera moves
+  and layers until the picture of the edit before has been sent (at most 3 s), and keeps only the newest of each. The
+  end of a drag and settings go in at once.
+  - `tests/serve_drag.py`, a move every 16 ms for 3 s, demo shot on the CPU: 0 -> 7 new pictures at 1280 wide, 1 -> 23 at
+    640. Moore Lane's drag: 13 on the CPU, 4 on the GPU; the last move is shown after 0.2 and 1.5 s.
+  - In the app, Moore Lane on the CPU, 7 s: 41 pictures with Denoise (was 11), 29 without (was 20), no long gaps.
+    This was the 3 s gap noted above.
+  - It also hides the GPU crash (Punk Ray's FIX.md, 3), as the first move now waits for the new size's picture. It
+    doesn't fix it.

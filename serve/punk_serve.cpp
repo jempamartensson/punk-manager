@@ -131,6 +131,7 @@ struct Aov {
 };
 
 constexpr char kSampleCount[] = "punkray:sampleCount";
+constexpr double kLongestHold = 3.0;  // seconds an edit waits for the picture of the one before
 
 // "NAME" (one of Hydra's: color, depth, primId, instanceId) or "NAME=SOURCE".
 // A source with a light path expression in it ("C.*<L.'key'>") is an lpe.
@@ -220,6 +221,9 @@ private:
     bool _Listen();
     void _Accept();
     void _Read();
+    void _Take(JsObject const &msg);
+    void _Release();
+    bool _AwaitsPicture() const;
     void _Handle(JsObject const &msg);
     void _Send(JsObject const &msg);
     void _SendHello();
@@ -264,6 +268,7 @@ private:
     // Which edit an image includes: an edit is in the image once the delegate
     // has started a render after it and that render has shown pixels.
     uint64_t _lastEdit = 0, _shownEdit = 0;
+    uint64_t _sentEdit = 0;   // the one in the last image sent: _shownEdit can be ahead of it
     int _lastEditGeneration = 0, _generation = 0;
     double _lastEditTime = 0, _editStepTime = 0, _lastElapsed = 0, _elapsed = 0;
     bool _hadFirstPixel = false;
@@ -274,6 +279,7 @@ private:
 
     int _listenFd = -1, _clientFd = -1;
     std::string _inbox;
+    std::vector<JsObject> _held;   // edits waiting for the last one's first picture
 };
 
 Server::~Server()
@@ -749,7 +755,7 @@ void Server::_Publish()
                     memcpy(_shm + table[i].offset, maps[i], np * _aovs[i].Components() * 4);
         h->width = _bufW;
         h->height = _bufH;
-        h->editId = _shownEdit;
+        h->editId = _sentEdit = _shownEdit;
         h->spp = _spp;
         h->converged = converged;
         h->seconds = _elapsed;
@@ -807,7 +813,7 @@ void Server::_Accept()
     _clientFd = fd;
     _SendHello();
     // A new client counts its edits from 1, and gets the image as it stands.
-    _lastEdit = _shownEdit = 0;
+    _lastEdit = _shownEdit = _sentEdit = 0;
     _editTimed = true;
     _announce = true;
     _dirty = true;
@@ -819,6 +825,7 @@ void Server::_DropClient()
         close(_clientFd);
     _clientFd = -1;
     _inbox.clear();
+    _held.clear();
 }
 
 void Server::_Send(JsObject const &msg)
@@ -914,10 +921,49 @@ void Server::_Read()
             _SendStatus("error", "not a JSON object: " + err.reason);
             continue;
         }
-        _Handle(v.GetJsObject());
+        _Take(v.GetJsObject());
         if (_clientFd < 0)
             return;
     }
+}
+
+// Has the last edit's first picture still to come?
+bool Server::_AwaitsPicture() const
+{
+    return !_paused && _sentEdit != _lastEdit && Now() - _lastEditTime < kLongestHold;
+}
+
+// The renderer starts again at every edit. When its first picture takes longer
+// than the next edit, as in a drag on a heavy scene, none would ever come: so
+// camera moves and layers wait for it, and only the newest of each is kept.
+// Everything else (the end of a drag, settings) goes in at once, after them.
+void Server::_Take(JsObject const &msg)
+{
+    auto it = msg.find("type");
+    const std::string t = it != msg.end() && it->second.IsString() ? it->second.GetString() : "";
+    const bool camera = t == "camera", layer = t == "layer";
+    if ((camera || layer) && (_AwaitsPicture() || !_held.empty())) {
+        JsObject next = msg;
+        for (auto h = _held.begin(); h != _held.end(); ++h)
+            if ((*h)["type"] == msg.at("type")) {
+                if (camera)   // a message can have only some of a camera's fields
+                    next.insert(h->begin(), h->end());
+                _held.erase(h);
+                break;
+            }
+        _held.push_back(next);
+        return;
+    }
+    _Release();
+    _Handle(msg);
+}
+
+void Server::_Release()
+{
+    std::vector<JsObject> held;
+    held.swap(_held);
+    for (JsObject const &msg : held)
+        _Handle(msg);
 }
 
 void Server::_Handle(JsObject const &msg)
@@ -1032,7 +1078,7 @@ int Server::Run()
         _width, _height, _camera.GetText(), _frame, _shmName.c_str(),
         _o.socketPath.empty() ? "" : ", socket ", _o.socketPath.c_str());
     while (!g_stop) {
-        const bool busy = !_paused && (_dirty || !_task->IsConverged());
+        const bool busy = !_held.empty() || (!_paused && (_dirty || !_task->IsConverged()));
         pollfd fds[2];
         int n = 0;
         if (_listenFd >= 0)
@@ -1050,6 +1096,8 @@ int Server::Run()
                 else if (fds[i].fd == _clientFd)
                     _Read();
             }
+        if (!_held.empty() && !_AwaitsPicture())
+            _Release();
         if (!g_stop && !_paused && (_dirty || !_task->IsConverged()))
             _Step();
     }
