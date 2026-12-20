@@ -903,3 +903,14 @@ PERFPLAN.)
   - `expand_mask` composes the pass once more, with its payloads, in the process that starts the render: not measured on
     a heavy shot.
   - A prototype that is itself a defined, visible prim outside the pass is now drawn in the pass too.
+
+- **2026-12-20, first production scene: Intel's Moore Lane** (13.7 M faces, about 230,000 instances, 52 lights, 395 textures) as one
+  pass with the lights in 12 groups, 960 wide, 8 spp, Denoise on.
+  - It loads and looks like the scene's own reference render (living room: median 0.004 against 0.006).
+  - First picture: 22 s on the CPU, 29-32 s on the GPU. 4.8 GB in the server.
+  - Light edit to picture 2.0-2.7 s on the CPU, 2.9-3.6 s on the GPU (the first one 5.6 and 6.0). Comp sliders 45 pictures a second.
+  - Camera drag on the CPU: 1.6-2.9 pictures a second in the app, uneven (one gap of 3 s, not explained); the
+    server alone gives 4-5, with or without light groups.
+  - **On the GPU the renderer crashes when a drag starts** (Punk Ray's FIX.md, 3). Use `--device cpu` for this scene.
+  - Missing in the app: a camera menu (the scene has 21), and a server only knows the camera it started with,
+    because the pass's mask holds no other.
