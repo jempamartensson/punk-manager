@@ -291,7 +291,8 @@ lighting-layer edits and gets pixels back. It replaces a 9–56 s usdrecord proc
   this repo under `serve/` with a CMake build against `$HFS`.
 
 **2. The stage in a server.** As today's passes: the lighting layer over the shot, opened with
-the pass's population mask (its prims, lights, camera, `/Render`). Geometry is composed live
+the pass's population mask (its prims, lights, camera, `/Render`, and the materials, prototypes,
+skeletons and volume fields its prims use elsewhere). Geometry is composed live
 until A4 gives it the cache. The lighting layer is an anonymous layer in the server; the file
 on disk stays the app's.
 
@@ -893,3 +894,12 @@ PERFPLAN.)
   - **Found by the tests and fixed:** the filter's thread told the window before its result was marked done, and a window
     that looked in between showed no more pictures. 2 of 8 runs under load before, none of 20 after.
   - The other app tests still pass, and `denoise_check` does inside rez too. **Not tested** on a real display.
+
+- **2026-12-20, passes lost materials kept outside them.** A pass's mask had only its own prims, so a shot with its
+  materials in one place (`/World/Materials`) came out grey, in the app, in final frames and in `profile`, and instancers with
+  prototypes elsewhere were missing. The mask is now expanded along material bindings, prototypes, skeletons and volume
+  fields, not light links: `punk-serve` does it when it opens the stage, `parts.expand_mask` for usdrecord.
+  - `tests/pass_materials.py`: fails with the old server, passes on CPU and GPU. Also seen right in a final frame.
+  - `expand_mask` composes the pass once more, with its payloads, in the process that starts the render: not measured on
+    a heavy shot.
+  - A prototype that is itself a defined, visible prim outside the pass is now drawn in the pass too.

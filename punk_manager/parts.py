@@ -93,6 +93,29 @@ def camera_paths(stage):
     return [p.GetPath() for p in stage.Traverse() if p.IsA(UsdGeom.Camera)]
 
 
+# Relationships to what a prim is drawn with, by the start of their names. Not
+# light links: their targets are other passes' geometry. punk-serve has the same list.
+USED = ("material:binding", "prototypes", "skel:", "field:")
+
+
+def expand_mask(stage, mask):
+    """The mask with what its prims use elsewhere in the shot: materials most of
+    all, instancers' prototypes, skeletons, volume fields. Composes the pass
+    once, with its payloads. For usdrecord; punk-serve does this itself."""
+    m = Usd.StagePopulationMask()
+    for p in mask:
+        m.Add(p)
+    masked = Usd.Stage.OpenMasked(stage.GetRootLayer(), stage.GetSessionLayer(),
+                                  stage.GetPathResolverContext(), m)
+    # Undefined prims count too: prototypes are often kept under an "over".
+    masked.ExpandPopulationMask(Usd.PrimIsActive & Usd.PrimIsLoaded,
+                                relationshipPredicate=lambda rel: rel.GetName().startswith(USED))
+    have = Usd.StagePopulationMask()
+    for p in mask:
+        have.Add(p)
+    return list(mask) + [p for p in masked.GetPopulationMask().GetPaths() if not have.Includes(p)]
+
+
 def pass_mask(stage, prim_paths, camera=None):
     """Population mask for rendering one pass in its own process: the pass's
     prims, every light, the camera and the render prims. Everything else is

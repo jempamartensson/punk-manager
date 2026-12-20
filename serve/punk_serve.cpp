@@ -348,6 +348,17 @@ bool Server::_OpenStage()
         Log("can't compose %s", _o.stage.c_str());
         return false;
     }
+    // What the pass's prims use can lie anywhere in the shot (materials most of
+    // all). Not light links: their targets are other passes' geometry. Undefined
+    // prims count too: prototypes are often kept under an "over".
+    if (!_o.mask.empty())
+        _stage->ExpandPopulationMask(UsdPrimIsActive && UsdPrimIsLoaded, [](UsdRelationship const &rel) {
+            const std::string name = rel.GetName().GetString();
+            for (const char *used : {"material:binding", "prototypes", "skel:", "field:"})
+                if (TfStringStartsWith(name, used))
+                    return true;
+            return false;
+        });
     _frame = std::isnan(_o.frame) ? (_stage->HasAuthoredTimeCodeRange()
                                          ? _stage->GetStartTimeCode() : 0.0)
                                   : _o.frame;

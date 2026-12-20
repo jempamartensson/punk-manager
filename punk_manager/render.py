@@ -74,7 +74,7 @@ def pass_job(stage, cfg, shot_path, lighting_path, pass_def, frame, camera=None)
         # the metadata would then name a camera the image was not shot from.
         raise ValueError("camera %s is not on the stage" % cam)
     wrapper = write_wrapper(cfg, shot_path, lighting_path, pass_def["name"])
-    mask = parts.pass_mask(stage, pass_def["prims"], cam)
+    mask = parts.expand_mask(stage, parts.pass_mask(stage, pass_def["prims"], cam))
     out = image_path(cfg, shot_path, pass_def["name"], frame)
     meta = {
         "version": VERSION,

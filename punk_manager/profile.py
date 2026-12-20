@@ -127,7 +127,7 @@ def imaging(shot_path, cfg, frame=None, width=960, log=print):
     runs.append(("Everything", None))
     rows = []
     for name, roots in runs:
-        mask = ",".join(str(p) for p in parts.pass_mask(stage, roots, cam)) if roots else ""
+        mask = ",".join(str(p) for p in parts.expand_mask(stage, parts.pass_mask(stage, roots, cam))) if roots else ""
         fd, js = tempfile.mkstemp(suffix=".json")
         os.close(fd)
         py = [os.path.expandvars(x) for x in (cfg.get("probePython") or [sys.executable])]
