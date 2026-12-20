@@ -12,6 +12,7 @@ picture at once, without a render; "To light" moves it onto the light.
   + / -        display exposure (the view only)
   1 .. 5       what the view shows (comp, unadjusted, beauty, the two differences)
   Ctrl+S       save the comp as an EXR
+  Ctrl+D       on film: develop a still (Esc: back to live)
 """
 import os
 import time
@@ -24,7 +25,7 @@ try:
 except ImportError:  # an older USD build's Qt
     from PySide2 import QtCore, QtGui, QtWidgets
 
-from . import comp, config as cfgmod, display, film as filmmod, passes, parts, session
+from . import comp, config as cfgmod, develop, display, film as filmmod, passes, parts, session
 from .view import Canvas, _rotation, _translation
 
 VIEWS = ("Comp", "Unadjusted", "Beauty", "Beauty - unadjusted", "Comp - unadjusted")
@@ -184,6 +185,11 @@ class Window(QtWidgets.QMainWindow):
         self._making = None       # (film, print, future): a look being made
         self._film_failed = None  # why the servers on a new film gave up
         self._maker = ThreadPoolExecutor(1)
+        # A developed still (4.6): asked for, being made, on screen.
+        self._develop_wanted = False
+        self._developing = None   # (future, self._drawn when it was asked)
+        self._drawn = 0           # counts live pictures
+        self.still = None         # the PNG on screen instead of the live picture
         self.state = comp.State()
         self.state_path = os.path.splitext(lighting_path)[0] + ".comp.json"
         self.groups, self.aov_names, self.aov_specs = [], {}, []
@@ -272,13 +278,29 @@ class Window(QtWidgets.QMainWindow):
         self.look_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
         self.look_menu = QtWidgets.QMenu(self)
         self.look_button.setMenu(self.look_menu)
-        self._fill_looks()
         bar.addWidget(self.look_button)
         bar.addSeparator()
         self.save_action = bar.addAction("Save EXR")
         self.save_action.setShortcut(QtGui.QKeySequence.Save)
         self.save_action.setToolTip("Save the comp as a new version of a linear EXR (Ctrl+S)")
         self.save_action.triggered.connect(lambda *_: self.save_comp())
+        self.develop_button = QtWidgets.QToolButton()
+        self.develop_button.setText("Develop")
+        self.develop_button.setShortcut(QtGui.QKeySequence("Ctrl+D"))
+        self.develop_button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
+        self.develop_button.clicked.connect(lambda *_: self.develop_still())
+        menu = QtWidgets.QMenu(self)
+        self.effects = {}
+        for name in develop.EFFECTS:
+            self.effects[name] = menu.addAction(name.capitalize())
+            self.effects[name].setCheckable(True)
+            self.effects[name].setChecked(True)
+        self.effects["sharpness"].setToolTip("The film's own blur. It shows from about 2000 pixels wide on 35 mm film;\n"
+                                             "below that a pixel is coarser than the film.")
+        menu.setToolTipsVisible(True)
+        self.develop_button.setMenu(menu)
+        bar.addWidget(self.develop_button)
+        self._fill_looks()
 
     def _fill_looks(self):
         """The current display's views, the other displays with theirs, and film."""
@@ -336,6 +358,11 @@ class Window(QtWidgets.QMainWindow):
         self.exp_spin.setToolTip(
             "Exposure of the film, before its curves: it changes contrast and colour too" if now.film else
             "Display exposure: the view only")
+        self.develop_button.setEnabled(bool(now.film))
+        self.develop_button.setToolTip(
+            "Save the comp and develop it with grain, halation and sharpness (Ctrl+D).\n"
+            "The still stays on screen until something changes, or Esc." if now.film else
+            "Pick a film under Colour first")
         for row in self.rows.values():
             row.set_film(bool(now.film))
 
@@ -598,8 +625,12 @@ class Window(QtWidgets.QMainWindow):
             "renderedAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "colorSpace": space,
             "passes": [dict(r.pdef, spp=r.msg["spp"], converged=bool(r.msg["converged"])) for r in shown],
             "comp": dict(self.state.to_json(), look=self._look_json(look)),
+            "displayExposure": self.exposure,
         }
         if look.film:
+            width = develop.film_width(self.stage, self.camera, self.frame)
+            if width:
+                meta["filmWidth"] = width
             meta["film"] = {"stock": look.film.name, "print": look.print.name if look.print else None}
         if self.matrix is not None and not np.array_equal(self.matrix, self.home):
             meta["cameraMatrix"] = [float(v) for v in self.matrix.reshape(16)]
@@ -613,6 +644,41 @@ class Window(QtWidgets.QMainWindow):
             path, " (%s still rendering)" % ", ".join(rough) if rough else "",
             ". These are film layers: other programs need the film look to show them" if look.film else ""), 10000)
         return path
+
+    # -- developed stills ------------------------------------------------------
+    def develop_still(self):
+        """Save the comp and develop it, once every live pass is done."""
+        if not self.displays.look.film or self._developing:
+            return
+        self._develop_wanted = True
+
+    def _develop(self):
+        """From pump(): start what was asked for, and show what is made."""
+        if self._developing and self._developing[0].done():
+            (future, drawn), self._developing = self._developing, None
+            try:
+                path, png = future.result()
+                picture = develop.read_png(png)
+            except Exception as e:
+                self.statusBar().showMessage("Not developed: %s" % e, 15000)
+                return
+            current = drawn == self._drawn and not self.dirty    # nothing changed meanwhile
+            self.statusBar().showMessage("Developed %s%s" % (path, "  (Esc: back to live)" if current else ""), 10000)
+            if current:
+                self.still = png
+                self.canvas.wipe = None
+                self.canvas.show_rgb8(picture)
+        elif self._develop_wanted and not self._developing:
+            if not self.displays.look.film:
+                self._develop_wanted = False
+            elif self.film == self.shown_film and not self._making and not self.dirty and all(
+                    r.msg and r.msg["converged"] and not r.session.pending and r.msg["editId"] >= r.session.edit
+                    for r in self.live_runs()):
+                self._develop_wanted = False
+                path = self.save_comp()
+                if path:
+                    on = [e for e in develop.EFFECTS if self.effects[e].isChecked()]
+                    self._developing = (self._maker.submit(develop.develop, path, self.films, effects=on), self._drawn)
 
     def live_runs(self):
         return [r for r in self.runs if self.state.passes.get(r.name, {}).get("on", True)]
@@ -747,6 +813,7 @@ class Window(QtWidgets.QMainWindow):
         self._change_film()
         if self.dirty:
             self.recompute()
+        self._develop()
         self.update_status()
 
     def _session_event(self, r, ev):
@@ -830,6 +897,8 @@ class Window(QtWidgets.QMainWindow):
             (t is None and r.session and not r.session.client) or
             (t is not None and (r.msg["editId"] if r.msg else 0) < t)
             for r in self.live_runs() for t in [c["targets"].get(r.name, 0)])]
+        self._drawn += 1
+        self.still = None
         if self._draw({}, False):
             self.comp_ms = 1000 * (time.perf_counter() - t0)
             if self.displays.look.approximate:
@@ -877,6 +946,12 @@ class Window(QtWidgets.QMainWindow):
 
     def update_status(self):
         bits = []
+        if self.still:
+            bits.append("Developed still (Esc: live)")
+        elif self._developing:
+            bits.append("Developing\u2026")
+        elif self._develop_wanted:
+            bits.append("Develops when the passes are done")
         if self._making or self.film != self.shown_film:
             bits.append("Changing to %s\u2026" % (self._making[0].title if self._making else self.look.title))
         for r in self.runs:
@@ -961,6 +1036,9 @@ class Window(QtWidgets.QMainWindow):
             self.pivot_distance = None
             for s in self._sessions():
                 s.set_camera(matrix=None)
+        elif k == QtCore.Qt.Key_Escape:
+            self._develop_wanted = False
+            self.dirty = True
         elif k == QtCore.Qt.Key_F5:
             self.sync_sessions(restart=True)
         elif k in (QtCore.Qt.Key_Plus, QtCore.Qt.Key_Equal, QtCore.Qt.Key_Minus):

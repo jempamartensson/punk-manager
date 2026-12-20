@@ -456,7 +456,7 @@ keeps writing the linear comp.
 - **Check:** the app's pixels against `ocioconvert`-style results from the same config within one
   8-bit step, a grey ramp and primaries by eye, and the film view against `filmsim.py` with grain,
   halation and sharpness off.
-- **Steps:** (1) OCIO views with the table, (2) film looks: 4.5, built, (3) the develop step.
+- **Steps:** (1) OCIO views with the table, (2) film looks: 4.5, built, (3) the develop step: 4.6, built.
 
 ### 4.5 Film looks design (2026-12-20; agreed and built)
 
@@ -534,6 +534,31 @@ reversals at the top and the rest under "More films".
 
 **As built, different from above:** without `"filmSim"` the app also looks for `tools/filmsim` in the source
 tree that a linked Punk Ray install belongs to.
+
+### 4.6 The develop step (2026-12-20)
+
+Jens said "go ahead" after the film looks; this is what was built on that, short enough to change.
+
+**What it delivers.** Grain, halation and sharpness for a still. `punk_manager/develop.py` runs Punk Ray's
+`tools/filmsim/filmsim.py` on a comp saved on film; no film code is copied here.
+
+- **In the app:** **Develop** (Ctrl+D) beside Save EXR, with the three effects to tick. It waits until the live
+  passes are done, saves the comp as Save EXR does, and develops that file beside the window. The still
+  stays on screen until anything changes, or Esc. If something changed meanwhile it is only saved.
+- **By command:** `punk-manager develop live_comp.film.*.exr`, with other effects, exposure, print or film width.
+- **Files:** next to the still, `….developed.exr` (linear ACEScg, opaque) and `.png` (sRGB); a second one is
+  `….developed2`, never over the first. The metadata has the settings and the file it came from.
+- **What it goes by** is saved in the still: the film and print, the toolbar's exposure, and the film's width, which
+  is the camera's horizontal aperture in mm. Grain and blur depend on that width. The frame number picks
+  the grain's pattern, so a frame always gets the same one.
+- **Two things about filmsim to know:** sharpness does nothing below about 2000 pixels on 21 mm film, where a
+  pixel is coarser than the film's blur. Halation is added on top of all light, so flat areas get 0.014 stops more
+  red on the Vision3 stocks and 0.06 on the synthetic one.
+
+**Check.** `tests/develop_check.py` (no renderer): each effect on its own, the command, the metadata. The app's
+button is in `tests/film_app.py --check save`.
+
+**Not in it.** Printer lights, sequences, and grain in the live view.
 
 ## 5. Open questions for Jens
 
@@ -770,3 +795,7 @@ PERFPLAN.)
   - The saved EXR through `filmsim.py`: 99% of pixels within 2.7 eight-bit steps of the screen, worst 6.4.
   - `comp_check`, `comp_flicker` (20 edits, worst 0.5%), `display_check` and `film_groups` still pass.
   - **Not tested** on a real display, or on a heavy shot, where new servers take longer.
+
+- **2026-12-20, the develop step (4.6).** A 1080p still takes 1.2 s and about 1 GB in `filmsim.py`, on an idle
+  machine. Without its effects the result is the live look: 99% of pixels within 1 eight-bit step, worst 3, on
+  a made-up test picture. `develop_check`, `film_app` and `comp_check --checks save` pass. **Not tested** on a real display.

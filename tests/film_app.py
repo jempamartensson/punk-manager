@@ -232,6 +232,21 @@ try:
         d = np.abs(want - pic).max(axis=2)
         check(np.percentile(d, 99) < 3, "filmsim.py makes the same picture of it (99%% within %.1f steps, worst %.1f)" % (
             np.percentile(d, 99), d.max()))
+        win.develop_still()
+        assert spin(lambda: win.still), "no developed still"
+        still = win.canvas.image.copy()
+        mm = json.loads(oiio.ImageInput.open(win.still[:-4] + ".exr").spec().getattribute("punk:meta"))["develop"]
+        check(still.width() == pic.shape[1] and mm["effects"] == ["grain", "halation", "sharpness"] and
+              abs(mm["filmWidth"] - stage.GetPrimAtPath(CAM).GetAttribute("horizontalAperture").Get()) < 1e-3,
+              "Develop shows a still: %s" % mm)
+        spin(lambda: False, 0.5)
+        check(win.still is not None, "which stays while nothing changes")
+        if a.shots:
+            win.grab().save(os.path.join(a.shots, "save_developed.png"))
+        win.exp_spin.setValue(0.5)
+        spin(lambda: False, 0.1)
+        check(win.still is None and win.canvas.image != still, "and a change goes back to live")
+        win.exp_spin.setValue(0.0)
         win.close()
         win = window()
         check(win.look.film is not None and win.look.film.name == stock and win.film == win.look.film.path,

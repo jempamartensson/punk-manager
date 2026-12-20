@@ -216,6 +216,17 @@ def cmd_rebuild(a):
     return 0
 
 
+def cmd_develop(a):
+    from . import config as cfgmod, develop, exrmeta, film
+    for path in a.images:
+        shot = (exrmeta.read(path) or {}).get("stage") or path
+        films = film.Films(cfgmod.load_config(shot, a.config), shot)
+        out = develop.develop(path, films, film=a.film, print_=a.print_, exposure=a.exposure, width_mm=a.film_width,
+                              frame=a.frame, effects=[e for e in develop.EFFECTS if not getattr(a, "no_" + e)])
+        print("%s\n%s" % out)
+    return 0
+
+
 def cmd_test_shot(a):
     from . import testshot
     path = testshot.make(a.dir, a.heavy)
@@ -297,6 +308,17 @@ def main(argv=None):
     p.add_argument("images", nargs="+")
     p.add_argument("--shot", help="rebuild onto this shot instead of the one recorded")
     p.set_defaults(fn=cmd_rebuild)
+
+    p = sub.add_parser("develop", help="grain, halation and sharpness for comps saved on film")
+    p.add_argument("images", nargs="+", help="live_comp.film.*.exr; the result is written next to each")
+    p.add_argument("--film", help="another film stock than the one it was rendered on (only an approximation)")
+    p.add_argument("--print", dest="print_", help="another print stock, by file name")
+    p.add_argument("--exposure", type=float, help="stops (default: the app's when it was saved)")
+    p.add_argument("--film-width", type=float, help="mm; narrower film has more grain (default: the camera's aperture)")
+    p.add_argument("--frame", type=int, help="the grain's pattern (default: the still's frame)")
+    for e in ("grain", "halation", "sharpness"):
+        p.add_argument("--no-" + e, action="store_true")
+    p.set_defaults(fn=cmd_develop)
 
     p = sub.add_parser("test-shot", help="write a test shot split into parts")
     p.add_argument("dir")

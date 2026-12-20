@@ -95,6 +95,10 @@ roughly what the light would do, and Save EXR writes the film's layer exposures 
 need the film look to be seen right. Grain, halation and sharpness aren't shown. The choice is kept with the
 comp settings, not in the shot. Checks: `tests/film_app.py`, `tests/film_groups.py`.
 
+**Develop** (Ctrl+D, on film) saves the comp and develops it with grain, halation and sharpness, as an ACEScg EXR and a
+PNG next to it. The still stays on screen until something changes, or Esc. `punk-manager develop FILE.exr` does the
+same for saved ones, with options. Check: `tests/develop_check.py`.
+
 ### Live rendering (render servers)
 
 ```sh
