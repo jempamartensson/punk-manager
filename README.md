@@ -128,7 +128,8 @@ In `punk_manager.json` (all optional):
 The protocol and the shared-memory layout are in `serve/punk_serve.cpp` and `serve/shm.h`;
 `punk_manager/serve.py` is the client. `tests/serve_timing.py SHOT --pass NAME` measures edit
 to first image per kind of edit; `tests/serve_respawn.py SHOT --pass NAME` kills servers and
-checks the session recovers.
+checks the session recovers; `tests/serve_edits.py SHOT --pass NAME` checks that the image said to
+include an edit really does.
 
 ### Houdini's USD
 ```sh

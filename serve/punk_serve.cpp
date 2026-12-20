@@ -264,7 +264,7 @@ private:
     uint64_t _lastEdit = 0, _shownEdit = 0;
     int _lastEditGeneration = 0, _generation = 0;
     double _lastEditTime = 0, _editStepTime = 0, _lastElapsed = 0, _elapsed = 0;
-    bool _hadFirstPixel = false, _wasConverged = true;
+    bool _hadFirstPixel = false;
     bool _editTimed = true;
     int _spp = 0;
     std::string _stageLabel, _device;
@@ -556,13 +556,14 @@ void Server::_PollStats()
     const bool firstPixel = stats.count("time_to_first_pixel") != 0 &&
                             number("time_to_first_pixel", 0.0) <= _elapsed + 1e-3;
     const bool converged = _task->IsConverged();
-    // A new render: its clock started again, or its first pixels are owed again.
-    if (_elapsed + 1e-4 < _lastElapsed || (_hadFirstPixel && !firstPixel) ||
-        (_wasConverged && !converged))
+    // A new render: its clock started again, or its first pixels are owed
+    // again. "No longer converged" isn't enough: the delegate says that as soon
+    // as it has a change, but starts renders at most every 0.1 s, and until
+    // then the buffers hold the image from before the edit.
+    if (_elapsed + 1e-4 < _lastElapsed || (_hadFirstPixel && !firstPixel))
         ++_generation;
     _lastElapsed = _elapsed;
     _hadFirstPixel = firstPixel;
-    _wasConverged = converged;
     if (firstPixel && _generation > _lastEditGeneration)
         _shownEdit = _lastEdit;
     const double total = number("samples_per_pixel", 0.0);

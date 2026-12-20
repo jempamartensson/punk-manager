@@ -601,6 +601,10 @@ PERFPLAN.)
     (a light off) therefore shows a little later. Others don't wait: 61–65 ms at rest on the test shot
     (56–61 ms measured for A1). pbrt has no "image complete" message; one would be the real fix.
   - A change of AOVs while a server was starting was lost (`session.py`); fixed.
-  - **Open:** `serve_timing.py` with 16 samples gave 1 ms and "16 spp" for a camera move while
-    dragging at rest, so that edit was probably acknowledged with the image from before it. Not
-    looked into.
+  - **Fixed, in `punk-serve`:** an edit within 0.1 s of the last render's start, when that render was
+    already done, was acknowledged with the image from before it (all of them while dragging the test
+    shot, some at full size). The delegate says "not converged" as soon as it has a change but holds
+    the restart back for up to 0.1 s; the server took that for a new render. Now only the render's
+    clock starting again counts. `tests/serve_edits.py` compares the images; 4 of its 7 checks failed
+    before, none now, CPU and GPU. Earlier "camera move, drag" times at rest (13 ms, 1 ms) can include
+    such acknowledgements; measured again: 13 ms after a 0.2 s pause, 45–93 ms right after a render.
