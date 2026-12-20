@@ -47,6 +47,9 @@ DEFAULTS = {
     # Film looks (film.py): Punk Ray's tools/filmsim folder. Empty: looked for next to
     # the renderer's build.
     "filmSim": "",
+    # Denoising in the comp window (denoise.py): OpenImageDenoise's library or its
+    # folder. Empty: the one Punk Ray uses.
+    "oidn": "",
     # Camera prim path. Empty means usdview's current camera, else usdrecord's default.
     "camera": "",
     "imageWidth": 1920,

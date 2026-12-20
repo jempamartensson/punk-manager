@@ -95,6 +95,11 @@ roughly what the light would do, and Save EXR writes the film's layer exposures 
 need the film look to be seen right. Grain, halation and sharpness aren't shown. The choice is kept with the
 comp settings, not in the shot. Checks: `tests/film_app.py`, `tests/film_groups.py`.
 
+**Denoise** (D; Punk Ray only) shows the comp denoised, from the first samples on, and is remembered per shot. It
+renders nothing new, and the difference views stay as rendered. Fine detail can be smoothed away until more
+samples are in. Save EXR then also writes a `.denoised.exr`, which Develop uses. The library is Punk Ray's
+OpenImageDenoise (`"oidn"` names another). Check: `tests/denoise_check.py`.
+
 **Develop** (Ctrl+D, on film) saves the comp and develops it with grain, halation and sharpness, as an ACEScg EXR and a
 PNG next to it. The still stays on screen until something changes, or Esc. `punk-manager develop FILE.exr` does the
 same for saved ones, with options. Check: `tests/develop_check.py`.
@@ -171,7 +176,7 @@ Renderer names for `"renderer"` are usdrecord's `--renderer` choices
   "renderer": "",
   "imageWidth": 1920,
   "usdrecord": ["usdrecord"],
-  "ocio": "", "ocioDisplay": "", "ocioView": "", "filmSim": "",
+  "ocio": "", "ocioDisplay": "", "ocioView": "", "filmSim": "", "oidn": "",
   "imageViewer": []
 }
 ```

@@ -97,6 +97,7 @@ class State:
     def __init__(self):
         self.layers = {}      # group name -> Layer, in the order shown
         self.passes = {}      # pass name -> {"on": bool, "solo": bool}
+        self.denoise = False  # the comp window shows denoised pictures
         self.look = {}        # the chosen {"film", "print"} or {"display", "view"}; empty: never chosen
 
     def set_groups(self, groups):
@@ -142,6 +143,8 @@ class State:
     def to_json(self):
         out = {"layers": {n: l.to_json() for n, l in self.layers.items() if l.adjusted() or l.split},
                "passes": self.passes}
+        if self.denoise:
+            out["denoise"] = True
         if self.look:
             out["look"] = self.look
         return out
@@ -172,6 +175,7 @@ class State:
             self.layers.setdefault(name, Layer(name)).from_json(d)
         self.passes = dict(data.get("passes") or {})
         self.look = dict(data.get("look") or {})
+        self.denoise = bool(data.get("denoise"))
 
 
 def reconstruct(groups, gains):

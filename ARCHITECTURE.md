@@ -423,7 +423,7 @@ building and are open to change.
 - **Save EXR** writes the linear comp, half-float premultiplied RGBA, to
   `<outputDir>/live_comp/live_comp.vNNN.FRAME.exr`, always a new version. Its metadata has the
   passes, comp settings and free camera; `punk-manager rebuild` makes the passes from it.
-- **Left of A3:** per-pass light settings, denoised views (designed in 4.7),
+- **Left of A3:** per-pass light settings, denoised views (4.7, built),
   the "report" action, GPU comp maths.
 
 ### 4.4 Display design: OCIO and the film model (2026-12-20; step 1 agreed and built)
@@ -560,7 +560,7 @@ button is in `tests/film_app.py --check save`.
 
 **Not in it.** Printer lights, sequences, and grain in the live view.
 
-### 4.7 Denoised views design (2026-12-20): for Jens to agree before any code
+### 4.7 Denoised views design (2026-12-20; agreed and built)
 
 **What it delivers.** A **Denoise** switch in the comp window (key D): a clean picture from the first samples on,
 while lights, exposures and the camera move.
@@ -629,9 +629,13 @@ tests). Alpha isn't filtered.
 **Steps.** (1) The library, speed beside running servers, guides on a textured shot; (2) the switch and its thread;
 (3) saving and developing; (4) the checks, with numbers into section 6.
 
-**Questions.**
-1. Save EXR with Denoise on: both files (proposed), or only what is on screen?
-2. Off at first and remembered per shot (proposed), or on from the start?
+**Agreed (Jens, 2026-12-20).** Save EXR writes both files; Denoise is off at first and remembered per shot.
+
+**As built, after step 1's measurements** (section 6):
+- The guides are in: they help on a texture. The servers are always asked for albedo and normals, so that the
+  switch itself renders nothing, but only while two images are free: with many lights or splits it does
+  without them.
+- The GPU is always first, also while servers render on it. The CPU only when there is no GPU or it fails.
 
 ## 5. Open questions for Jens
 
@@ -872,3 +876,20 @@ PERFPLAN.)
 - **2026-12-20, the develop step (4.6).** A 1080p still takes 1.2 s and about 1 GB in `filmsim.py`, on an idle
   machine. Without its effects the result is the live look: 99% of pixels within 1 eight-bit step, worst 3, on
   a made-up test picture. `develop_check`, `film_app` and `comp_check --checks save` pass. **Not tested** on a real display.
+
+- **2026-12-20, denoised views (4.7).** `punk_manager/denoise.py` and the app's **Denoise** (D).
+  - **The filter beside a busy server** (no guides, with copies): on the GPU 13 ms at 960x701 and 38 ms at 1080p with the
+    server on the CPU, 15 and 41 ms with the server on the same GPU. On the CPU 164 and 400 ms beside a CPU server.
+    A new picture size costs up to 0.3 s once.
+  - **Guides on a detailed texture** (640 wide, one pass): error 0.159 without and 0.149 with at 4 spp, 0.097 and 0.076 at 16.
+  - **In the app,** two passes, 960 wide, 4 spp, on and off: sliders 39 and 81 pictures a second, camera moves 24-26
+    either way, light edit to picture about 0.6-0.8 s either way (two servers, few runs: noise is larger than the filter).
+  - `tests/denoise_check.py` (480 wide): the adjusted comp at 4 spp has error 0.057 against 0.657 noisy, on a texture 0.194
+    against 0.726. Nothing noisy is shown during 24 edits and moves (with a noisy picture let through, the
+    check fails), off again is the same picture, the difference views don't change, the saved files are right.
+  - **In rez the filter first ran on the CPU** without a word: OpenImageDenoise's GPU part needs ROCm's `libamdhip64`, and
+    the Houdini package takes ROCm off `$LD_LIBRARY_PATH`. The app now loads the one `punkray-hip` links to, and the
+    status line says GPU or CPU.
+  - **Found by the tests and fixed:** the filter's thread told the window before its result was marked done, and a window
+    that looked in between showed no more pictures. 2 of 8 runs under load before, none of 20 after.
+  - The other app tests still pass, and `denoise_check` does inside rez too. **Not tested** on a real display.

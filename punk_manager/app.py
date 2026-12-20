@@ -12,6 +12,7 @@ picture at once, without a render; "To light" moves it onto the light.
   + / -        display exposure (the view only)
   1 .. 5       what the view shows (comp, unadjusted, beauty, the two differences)
   Ctrl+S       save the comp as an EXR
+  D            denoise the picture
   Ctrl+D       on film: develop a still (Esc: back to live)
 """
 import os
@@ -25,7 +26,7 @@ try:
 except ImportError:  # an older USD build's Qt
     from PySide2 import QtCore, QtGui, QtWidgets
 
-from . import comp, config as cfgmod, develop, display, film as filmmod, passes, parts, session
+from . import comp, config as cfgmod, denoise, develop, display, film as filmmod, passes, parts, session
 from .view import Canvas, _rotation, _translation
 
 VIEWS = ("Comp", "Unadjusted", "Beauty", "Beauty - unadjusted", "Comp - unadjusted")
@@ -168,6 +169,8 @@ class LayerRow(QtWidgets.QWidget):
 
 
 class Window(QtWidgets.QMainWindow):
+    cleaned = QtCore.Signal()     # from the denoiser's thread: a picture is ready
+
     def __init__(self, cfg, shot, stage, layer, lighting_path, camera, frame, width=None, device=None,
                  live=None):
         super().__init__()
@@ -185,10 +188,19 @@ class Window(QtWidgets.QMainWindow):
         self._making = None       # (film, print, future): a look being made
         self._film_failed = None  # why the servers on a new film gave up
         self._maker = ThreadPoolExecutor(1)
+        # Denoising (4.7): beside the window, one picture at a time, the newest next.
+        self.denoiser = denoise.Denoiser(cfg)
+        self.guides = False       # the servers are asked for albedo and normals
+        self._cleaner = ThreadPoolExecutor(1)
+        self._cleaning = None     # (future, its linear images, the film they are on)
+        self._clean_next = None   # the arguments of the next one
+        self.denoise_ms = None
+        self.cleaned.connect(self._show_clean, QtCore.Qt.QueuedConnection)
         # A developed still (4.6): asked for, being made, on screen.
         self._develop_wanted = False
         self._developing = None   # (future, self._drawn when it was asked)
         self._drawn = 0           # counts live pictures
+        self.saved = []           # the files of the last save: the comp, the denoised one
         self.still = None         # the PNG on screen instead of the live picture
         self.state = comp.State()
         self.state_path = os.path.splitext(lighting_path)[0] + ".comp.json"
@@ -220,6 +232,9 @@ class Window(QtWidgets.QMainWindow):
 
         self.state.load(self.state_path)
         self._first_look()
+        self.denoise_action.blockSignals(True)
+        self.denoise_action.setChecked(self.denoising())
+        self.denoise_action.blockSignals(False)
         self.read_lights()   # drops the settings of lights that are gone
         for r in self.runs:
             p = self.state.passes.setdefault(r.name, {})
@@ -279,6 +294,14 @@ class Window(QtWidgets.QMainWindow):
         self.look_menu = QtWidgets.QMenu(self)
         self.look_button.setMenu(self.look_menu)
         bar.addWidget(self.look_button)
+        self.denoise_action = bar.addAction("Denoise")
+        self.denoise_action.setCheckable(True)
+        self.denoise_action.setEnabled(not self.denoiser.problem)
+        self.denoise_action.setToolTip(
+            "Not available: " + self.denoiser.problem if self.denoiser.problem else
+            "Show the picture denoised (D). The difference views stay as rendered.\n"
+            "Fine detail can be smoothed away until more samples are in.")
+        self.denoise_action.toggled.connect(self.set_denoise)
         bar.addSeparator()
         self.save_action = bar.addAction("Save EXR")
         self.save_action.setShortcut(QtGui.QKeySequence.Save)
@@ -580,6 +603,10 @@ class Window(QtWidgets.QMainWindow):
                 l.split = False
                 room += len(comp.PARTS) - 1
         self.aov_specs, self.aov_names = passes.group_aovs(self.groups, self.state.images())
+        # Always asked for where there is room, so that Denoise itself renders nothing.
+        self.guides = not self.denoiser.problem and self.image_room() >= len(denoise.GUIDES)
+        if self.guides:
+            self.aov_specs += denoise.GUIDES
 
     def image_room(self):
         """How many more images a server has room for."""
@@ -639,9 +666,19 @@ class Window(QtWidgets.QMainWindow):
         except (OSError, RuntimeError) as e:
             self.statusBar().showMessage("Not saved: %s" % e, 10000)
             return None
+        self.saved, problem = [path], ""
+        try:
+            if self.denoising():
+                clean = os.path.splitext(path)[0] + ".denoised.exr"
+                comp.write_exr(clean, self.denoiser(rgb, self._guides()), alpha,
+                               dict(meta, denoised=True, denoisedFrom=os.path.abspath(path)), space)
+                self.saved.append(clean)
+        except (OSError, RuntimeError) as e:
+            problem = ". Not the denoised one: %s" % e
         rough = [r.name for r in shown if not r.msg["converged"]]
         self.statusBar().showMessage("Saved %s%s%s" % (
-            path, " (%s still rendering)" % ", ".join(rough) if rough else "",
+            path + (" and .denoised.exr" if len(self.saved) > 1 else problem),
+            " (%s still rendering)" % ", ".join(rough) if rough else "",
             ". These are film layers: other programs need the film look to show them" if look.film else ""), 10000)
         return path
 
@@ -662,13 +699,13 @@ class Window(QtWidgets.QMainWindow):
             except Exception as e:
                 self.statusBar().showMessage("Not developed: %s" % e, 15000)
                 return
-            current = drawn == self._drawn and not self.dirty    # nothing changed meanwhile
+            current = drawn == self._drawn and not self.dirty and not self._cleaning    # nothing changed meanwhile
             self.statusBar().showMessage("Developed %s%s" % (path, "  (Esc: back to live)" if current else ""), 10000)
             if current:
                 self.still = png
                 self.canvas.wipe = None
                 self.canvas.show_rgb8(picture)
-        elif self._develop_wanted and not self._developing:
+        elif self._develop_wanted and not self._developing and not self._cleaning:
             if not self.displays.look.film:
                 self._develop_wanted = False
             elif self.film == self.shown_film and not self._making and not self.dirty and all(
@@ -678,7 +715,7 @@ class Window(QtWidgets.QMainWindow):
                 path = self.save_comp()
                 if path:
                     on = [e for e in develop.EFFECTS if self.effects[e].isChecked()]
-                    self._developing = (self._maker.submit(develop.develop, path, self.films, effects=on), self._drawn)
+                    self._developing = (self._maker.submit(develop.develop, self.saved[-1], self.films, effects=on), self._drawn)
 
     def live_runs(self):
         return [r for r in self.runs if self.state.passes.get(r.name, {}).get("on", True)]
@@ -811,6 +848,7 @@ class Window(QtWidgets.QMainWindow):
         if self._making and self._making[2].done():
             self._look_made()
         self._change_film()
+        self._show_clean()
         if self.dirty:
             self.recompute()
         self._develop()
@@ -832,7 +870,8 @@ class Window(QtWidgets.QMainWindow):
                 self._film_failed = "%s: %s" % (r.name, ev["message"])
 
     def _read(self, r):
-        names = ["color", "primId"] + list(self.aov_names.values())
+        guides = [g.split("=")[0] for g in denoise.GUIDES] if self.guides else []
+        names = ["color", "primId"] + list(self.aov_names.values()) + guides
         try:
             images, _ = r.session.read(names)
         except (RuntimeError, TimeoutError, ValueError, KeyError):
@@ -844,7 +883,8 @@ class Window(QtWidgets.QMainWindow):
         if r.structure and r.structure[1]:   # lies over another pass
             comp.fix_empty(color, ids)
             no_alpha = comp.opaque_background(color, ids)
-        got = ({"color": color, "groups": groups, "ids": ids}, r.session.last_image, no_alpha)
+        got = ({"color": color, "groups": groups, "ids": ids,
+                "guides": {g: images[g][..., :3] for g in guides}}, r.session.last_image, no_alpha)
         if r.film != self.shown_film:
             r.next = got      # not with the look on screen: _change_film
             return
@@ -888,6 +928,74 @@ class Window(QtWidgets.QMainWindow):
                 cache[kind] = comp.over(self._stack(kind))[0]
         return cache[kind]
 
+    # -- denoising -----------------------------------------------------------
+    def denoising(self):
+        return self.state.denoise and not self.denoiser.problem
+
+    def _pictures(self):
+        """The views on screen that are pictures (VIEWS[:3]), not differences."""
+        return [i for i in (self.view, self.wipe_view) if i is not None and i < 3]
+
+    def set_denoise(self, on):
+        self.state.denoise = bool(on)
+        self.denoise_action.setChecked(bool(on))
+        self._clean_next = None
+        self._save_timer.start(400)
+        self.dirty = True
+
+    def _guides(self):
+        """Albedo and normals of the passes over each other, or None."""
+        shown = [r for r in self.runs if r.images and self.state.pass_shown(r.name)]
+        if not shown or not all(r.images["guides"] for r in shown):
+            return None
+        return {g: comp.over([(r.images["guides"][g], r.images["color"][..., 3]) for r in shown])[0]
+                for g in shown[0].images["guides"]}
+
+    def _denoise(self, images, guides):
+        """In the denoiser's thread. images: {view: picture}; the same picture only once."""
+        t, done = time.perf_counter(), {}
+        for img in images.values():
+            if id(img) not in done:
+                done[id(img)] = self.denoiser(img, guides)
+        return {k: done[id(img)] for k, img in images.items()}, 1000 * (time.perf_counter() - t)
+
+    def _clean(self, cache):
+        """Denoise the views on screen; _show_clean draws them."""
+        images = {i: self._image(i, cache) for i in self._pictures()}
+        if any(img is None for img in images.values()):
+            return
+        self._clean_next = (images, self._guides(), cache, self.shown_film)
+        self._start_clean()
+
+    def _start_clean(self):
+        if self._clean_next and not self._cleaning:
+            (images, guides, cache, film), self._clean_next = self._clean_next, None
+            future = self._cleaner.submit(self._denoise, images, guides)
+            self._cleaning = (future, cache, film)
+            # Not from _denoise itself: the result isn't there yet when that ends, and a
+            # window that looked too early would wait for ever.
+            future.add_done_callback(lambda _: self.cleaned.emit())
+
+    def _show_clean(self):
+        if not self._cleaning or not self._cleaning[0].done():
+            return
+        (future, cache, film), self._cleaning = self._cleaning, None
+        try:
+            clean, self.denoise_ms = future.result()
+        except Exception as e:
+            self.denoiser.problem = str(e)
+            self._clean_next = None
+            self.denoise_action.setEnabled(False)
+            self.denoise_action.setToolTip("Not available: %s" % e)
+            self.statusBar().showMessage("Denoise: %s" % e, 15000)
+            self.dirty = True       # as rendered, then
+            return
+        # Not when it was switched off, or the look on screen is for another film by now.
+        if self.denoising() and film == self.shown_film and self._draw(cache, False, clean):
+            if self.displays.look.approximate:
+                self._exact.start()
+        self._start_clean()
+
     def recompute(self):
         self.dirty = False
         t0 = time.perf_counter()
@@ -899,7 +1007,10 @@ class Window(QtWidgets.QMainWindow):
             for r in self.live_runs() for t in [c["targets"].get(r.name, 0)])]
         self._drawn += 1
         self.still = None
-        if self._draw({}, False):
+        if self.denoising() and self._pictures():
+            self._clean({})
+            self.comp_ms = 1000 * (time.perf_counter() - t0)
+        elif self._draw({}, False):
             self.comp_ms = 1000 * (time.perf_counter() - t0)
             if self.displays.look.approximate:
                 self._exact.start()
@@ -908,19 +1019,22 @@ class Window(QtWidgets.QMainWindow):
         """The same picture once more, without the display table's small errors.
         Not while a pass renders: it needs the same cores, and the window would
         stand still for it. The last image starts the timer again."""
-        if self.dirty or self.canvas._mode:    # still moving
+        if self.dirty or self.canvas._mode or self._cleaning:    # still moving
             self._exact.start()
         elif self.shown and all(r.msg and r.msg["converged"] for r in self.live_runs()):
-            self._draw(self.shown["linear"], True)
+            self._draw(self.shown["linear"], True, self.shown["clean"])
 
-    def _draw(self, cache, exact):
+    def _draw(self, cache, exact, clean=None):
         """Show the view (and the wipe's) from the linear images in cache, which
-        it fills as needed. False when there is nothing to show yet."""
+        it fills as needed. clean: the denoised ones to show instead, by view.
+        False when there is nothing to show (yet)."""
+        if clean is not None and not (self._pictures() and all(i in clean for i in self._pictures())):
+            return False    # the view was changed meanwhile: its own picture is there or on the way
         self.stats = None
 
         def view(i):
             if i < 3:
-                img = self._image(i, cache)
+                img = self._image(i, cache) if clean is None else clean[i]
                 return None if img is None else self.displays.look.rgb8(img, self.exposure, exact)
             a, b = self._image(2 if i == 3 else 0, cache), self._image(1, cache)
             if a is None or b is None:
@@ -940,7 +1054,7 @@ class Window(QtWidgets.QMainWindow):
                 out = out.copy()
                 out[:, x:] = other[:, x:]
                 self.canvas.wipe = f
-        self.shown = {"linear": cache, "display": out, "exact": exact or not self.displays.look.approximate}
+        self.shown = {"linear": cache, "clean": clean, "display": out, "exact": exact or not self.displays.look.approximate}
         self.canvas.show_rgb8(out)
         return True
 
@@ -974,6 +1088,8 @@ class Window(QtWidgets.QMainWindow):
             bits.append("edit to image %.0f ms" % self.last_ms)
         if self.comp_ms is not None:
             bits.append("comp %.0f ms" % self.comp_ms)
+        if self.denoising() and self.denoise_ms is not None:
+            bits.append("denoise %.0f ms (%s)" % (self.denoise_ms, self.denoiser.on))
         text = "    ".join(bits)
         if text != self.status.text():
             self.status.setText(text)
@@ -1039,6 +1155,8 @@ class Window(QtWidgets.QMainWindow):
         elif k == QtCore.Qt.Key_Escape:
             self._develop_wanted = False
             self.dirty = True
+        elif k == QtCore.Qt.Key_D and not self.denoiser.problem:
+            self.set_denoise(not self.state.denoise)
         elif k == QtCore.Qt.Key_F5:
             self.sync_sessions(restart=True)
         elif k in (QtCore.Qt.Key_Plus, QtCore.Qt.Key_Equal, QtCore.Qt.Key_Minus):
@@ -1052,6 +1170,9 @@ class Window(QtWidgets.QMainWindow):
         self.timer.stop()
         self._exact.stop()
         self._maker.shutdown(wait=False)
+        self._clean_next = None
+        self._cleaner.shutdown(wait=True)
+        self.denoiser.close()
         self._save_timer.stop()
         try:
             self.state.save(self.state_path)
