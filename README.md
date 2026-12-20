@@ -44,7 +44,7 @@ goes to sidecars only and there's no comp.
 ```sh
 cd ~/dev/punk-manager
 pip install -e .            # or just: python -m punk_manager ...
-punk-manager test-shot /tmp/pm --heavy 2000
+punk-manager test-shot /tmp/pm --heavy 2000        # with rez: rez env punk_manager -- punk-manager ...
 punk-manager profile /tmp/pm/shot_010.usda --trace /tmp/pm/trace.json
 punk-manager usdview /tmp/pm/shot_010.usda
 ```

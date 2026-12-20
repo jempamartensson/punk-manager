@@ -423,7 +423,7 @@ building and are open to change.
 - **Save EXR** writes the linear comp, half-float premultiplied RGBA, to
   `<outputDir>/live_comp/live_comp.vNNN.FRAME.exr`, always a new version. Its metadata has the
   passes, comp settings and free camera; `punk-manager rebuild` makes the passes from it.
-- **Left of A3:** per-pass light settings, the film looks (4.4, steps 2 and 3), denoised views,
+- **Left of A3:** per-pass light settings, denoised views (designed in 4.7),
   the "report" action, GPU comp maths.
 
 ### 4.4 Display design: OCIO and the film model (2026-12-20; step 1 agreed and built)
@@ -559,6 +559,79 @@ Jens said "go ahead" after the film looks; this is what was built on that, short
 button is in `tests/film_app.py --check save`.
 
 **Not in it.** Printer lights, sequences, and grain in the live view.
+
+### 4.7 Denoised views design (2026-12-20): for Jens to agree before any code
+
+**What it delivers.** A **Denoise** switch in the comp window (key D): a clean picture from the first samples on,
+while lights, exposures and the camera move.
+
+**1. The app denoises the comp; the renderer's own denoiser stays off.** Punk Ray has `pbrt:denoise`, but:
+- it only runs on the *finished* image: while a render converges, the pictures are as noisy as without it;
+- switching it renders again from the start, and the noisy images are gone;
+- it filters each light group on its own, one more run of the filter per group.
+
+So the app runs the same library (OpenImageDenoise) on the picture: light groups → passes over each other →
+**denoise** → exposure → film or ACES view. Once per picture, however many lights and passes there are.
+
+Measured 2026-12-20 on Punk Ray's light-group scene (480x350, CPU servers): RMS error against 256 spp, relative
+to the mean, without the worst 0.1% of pixels. "Adjusted": key +2 stops, sky -2 stops, fill
+off, as set in the comp.
+
+| | noisy | renderer, per group | app, the comp |
+|---|---|---|---|
+| 4 spp, as rendered | 0.339 | 0.070 | 0.064 |
+| 4 spp, adjusted | 0.655 | 0.170 | 0.162 |
+| 16 spp, as rendered | 0.141 | 0.047 | 0.044 |
+| 16 spp, adjusted | 0.352 | 0.124 | 0.123 |
+| Vision3 250D, 4 spp, as rendered | 0.351 | 0.085 | 0.071 |
+| Vision3 250D, 16 spp, adjusted | 0.374 | 0.129 | 0.128 |
+
+Here 4 spp denoised is closer to the finished picture than 16 spp is without.
+
+**2. Speed,** copies included: 11 ms at 960x701 and 32 ms at 1080p on the GPU (8060S); 53 and 161 ms on the CPU. That
+was on an idle machine; with servers rendering it will be slower, to be measured first.
+- It runs beside the window and the newest picture wins: if pictures come faster than they can be denoised,
+  some are skipped. While Denoise is on no noisy picture is shown in between.
+- On the GPU when there is one, else the CPU. Whether it should move to the CPU while the servers render on
+  the GPU is decided by that measurement.
+
+**3. Guides: not in the first version.** Albedo and normals can help the filter keep textures. In the test they didn't
+(0.064 with, 0.062 without), but that scene has no textures. They cost 2 of the 27 images a server has room for.
+Step 1 tries them on a textured shot; they go in only if they help there.
+
+**4. The library** is the one Punk Ray is built with, found through its executable and called with `ctypes`; nothing is
+copied or added as a dependency. A setting `"oidn"` gives another path. Without it the switch is greyed
+out with the reason.
+
+**5. Which views.** Comp, Unadjusted and Beauty, also in the wipe. The two difference views stay as rendered: they are
+there to find errors, and a filter would hide them. The "denoised sum against denoised beauty" view in 3.9
+isn't needed any more, since the sum isn't made of denoised parts.
+
+**6. Film.** Denoising comes before the film look, on the layer exposures (measured above). **Develop** denoises
+first when the switch is on; otherwise the film's grain lies on top of render noise.
+
+**7. Saving.** Save EXR keeps writing the comp as rendered. With Denoise on it also writes
+`….denoised.exr` beside it. The metadata says which is which.
+
+**What to expect.** At 1-2 spp the picture is blotchy and changes from image to image. Fine detail, such as
+the test shot's dust, can be smoothed away until more samples are in. Very bright single pixels stay (known from Punk Ray's
+tests). Alpha isn't filtered.
+
+**Not in it.** Filtering over time, and denoising in `punk-manager view` and `render`.
+
+**Check.**
+- Error against a long render at 4 and 16 spp, as in the table, through the app; also on a textured shot.
+- Denoise on and off again gives exactly the first picture, and starts no render.
+- No noisy picture is shown while it is on, during light edits and a camera move.
+- Edit to picture with and without it, on CPU and GPU servers.
+- The difference views are the same with it on.
+
+**Steps.** (1) The library, speed beside running servers, guides on a textured shot; (2) the switch and its thread;
+(3) saving and developing; (4) the checks, with numbers into section 6.
+
+**Questions.**
+1. Save EXR with Denoise on: both files (proposed), or only what is on screen?
+2. Off at first and remembered per shot (proposed), or on from the start?
 
 ## 5. Open questions for Jens
 
