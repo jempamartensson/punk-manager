@@ -68,6 +68,10 @@ export HOUDINI_PATH="$HOME/dev/pbrt_hydra/houdini;&"
 punk-manager app /tmp/pm/shot_010.usda        # --pass NAME to start with only that one, --device gpu
 ```
 
+**Camera** goes to another of the shot's cameras without starting a server again, and is remembered per shot
+(`--camera` goes before that). R goes back to it after moving around. `punk-manager render` doesn't use it: that takes
+`--camera`, or `"camera"` in `punk_manager.json`. Check: `tests/camera_menu.py`.
+
 Each ticked pass has its own render server. **Lights (comp)** has a row per light group: on, solo,
 exposure in stops, tint. These change the picture without a render; **To light** moves them onto the
 light and renders it. The arrow on a row splits a light into diffuse, specular, refraction, volume

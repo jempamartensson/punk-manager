@@ -98,6 +98,7 @@ class State:
         self.layers = {}      # group name -> Layer, in the order shown
         self.passes = {}      # pass name -> {"on": bool, "solo": bool}
         self.denoise = False  # the comp window shows denoised pictures
+        self.camera = ""      # the one picked in the comp window's menu
         self.look = {}        # the chosen {"film", "print"} or {"display", "view"}; empty: never chosen
 
     def set_groups(self, groups):
@@ -145,6 +146,8 @@ class State:
                "passes": self.passes}
         if self.denoise:
             out["denoise"] = True
+        if self.camera:
+            out["camera"] = self.camera
         if self.look:
             out["look"] = self.look
         return out
@@ -176,6 +179,12 @@ class State:
         self.passes = dict(data.get("passes") or {})
         self.look = dict(data.get("look") or {})
         self.denoise = bool(data.get("denoise"))
+        self.camera = str(data.get("camera") or "")
+
+
+def state_path(lighting_path):
+    """Where a shot's State is kept: beside its lighting layer."""
+    return os.path.splitext(lighting_path)[0] + ".comp.json"
 
 
 def reconstruct(groups, gains):

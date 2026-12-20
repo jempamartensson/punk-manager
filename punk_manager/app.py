@@ -26,6 +26,8 @@ try:
 except ImportError:  # an older USD build's Qt
     from PySide2 import QtCore, QtGui, QtWidgets
 
+from pxr import Usd, UsdGeom
+
 from . import comp, config as cfgmod, denoise, develop, display, film as filmmod, passes, parts, session
 from .view import Canvas, _rotation, _translation
 
@@ -203,7 +205,7 @@ class Window(QtWidgets.QMainWindow):
         self.saved = []           # the files of the last save: the comp, the denoised one
         self.still = None         # the PNG on screen instead of the live picture
         self.state = comp.State()
-        self.state_path = os.path.splitext(lighting_path)[0] + ".comp.json"
+        self.state_path = comp.state_path(lighting_path)
         self.groups, self.aov_names, self.aov_specs = [], {}, []
         self.runs = [PassRun(p) for p in passes.list_passes(stage)]   # front first
         if not self.runs:
@@ -262,7 +264,21 @@ class Window(QtWidgets.QMainWindow):
     def _build_toolbar(self):
         bar = self.addToolBar("View")
         bar.setObjectName("view")
-        bar.addWidget(QtWidgets.QLabel(" View "))
+        bar.addWidget(QtWidgets.QLabel(" Camera "))
+        self.camera_box = QtWidgets.QComboBox()
+        self.camera_box.setToolTip("The shot's cameras. R goes back to the camera after moving around.")
+        self.camera_box.setMaxVisibleItems(30)
+        paths = [str(p) for p in parts.camera_paths(self.stage)]
+        if self.camera and str(self.camera) not in paths:
+            paths.insert(0, str(self.camera))
+        names = [p.rsplit("/", 1)[-1] for p in paths]
+        for path, name in zip(paths, names):
+            self.camera_box.addItem(name if names.count(name) == 1 else path, path)
+            self.camera_box.setItemData(self.camera_box.count() - 1, path, QtCore.Qt.ToolTipRole)
+        self.camera_box.setCurrentIndex(self.camera_box.findData(str(self.camera or "")))
+        self.camera_box.currentIndexChanged.connect(lambda i: self.set_shot_camera(self.camera_box.itemData(i)))
+        bar.addWidget(self.camera_box)
+        bar.addWidget(QtWidgets.QLabel("  View "))
         self.view_box = QtWidgets.QComboBox()
         self.view_box.addItems(VIEWS)
         self.view_box.setToolTip("Comp: light groups with the panel's changes. Unadjusted: without them.\n"
@@ -738,7 +754,8 @@ class Window(QtWidgets.QMainWindow):
             if r.film != self.film:
                 r.film, r.next = self.film, None
             if r.session is None:
-                mask = parts.pass_mask(self.stage, r.pdef["prims"], self.camera) if r.pdef["prims"] else []
+                # All cameras: the menu can go to another one without a new server.
+                mask = parts.pass_mask(self.stage, r.pdef["prims"]) if r.pdef["prims"] else []
                 r.session = session.Session(self.cfg, self.shot, r.name, mask, self.camera, self.frame,
                                             self.width_, self.device, self.lighting_path)
                 r.session.set_settings(aovs=self.aov_specs)
@@ -1114,6 +1131,23 @@ class Window(QtWidgets.QMainWindow):
                     pass
             self.pivot_distance = d
         return self.matrix[3, :3] - self.matrix[2, :3] * self.pivot_distance
+
+    def set_shot_camera(self, path):
+        """Look through another of the shot's cameras, from where it stands."""
+        if not path or path == str(self.camera):
+            return
+        self.camera = path
+        m = UsdGeom.Xformable(self.stage.GetPrimAtPath(path)).ComputeLocalToWorldTransform(
+            Usd.TimeCode(self.frame) if self.frame is not None else Usd.TimeCode.Default())
+        self.home = np.array([[m[i][j] for j in range(4)] for i in range(4)])
+        self.matrix = self.home.copy()
+        self.up = np.array([0, 0, 1.0] if UsdGeom.GetStageUpAxis(self.stage) == "Z" else [0, 1.0, 0])
+        self.pivot_distance = None
+        for s in self._sessions():
+            s.set_camera(matrix=None, path=path)
+        self.camera_box.setCurrentIndex(self.camera_box.findData(path))
+        self.state.camera = path
+        self._save_timer.start(400)
 
     def on_drag(self, mode, dx, dy):
         if self.matrix is None:

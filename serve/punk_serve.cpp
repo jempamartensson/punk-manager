@@ -224,6 +224,7 @@ private:
     void _Take(JsObject const &msg);
     void _Release();
     bool _AwaitsPicture() const;
+    int _CameraHeight() const;
     void _Handle(JsObject const &msg);
     void _Send(JsObject const &msg);
     void _SendHello();
@@ -382,13 +383,7 @@ bool Server::_OpenStage()
         return false;
     }
     _width = std::max(16, _o.width);
-    _height = _o.height;
-    if (_height <= 0) {
-        float h = 0, v = 0;
-        cam.GetHorizontalApertureAttr().Get(&h, UsdTimeCode(_frame));
-        cam.GetVerticalApertureAttr().Get(&v, UsdTimeCode(_frame));
-        _height = h > 0 && v > 0 ? int(std::lround(_width * double(v) / h)) : _width * 9 / 16;
-    }
+    _height = _o.height > 0 ? _o.height : _CameraHeight();
     return true;
 }
 
@@ -927,6 +922,16 @@ void Server::_Read()
     }
 }
 
+// The picture's height with the camera's aperture, at the width there is.
+int Server::_CameraHeight() const
+{
+    float h = 0, v = 0;
+    const UsdGeomCamera cam(_stage->GetPrimAtPath(_camera));
+    cam.GetHorizontalApertureAttr().Get(&h, UsdTimeCode(_frame));
+    cam.GetVerticalApertureAttr().Get(&v, UsdTimeCode(_frame));
+    return std::max(16, h > 0 && v > 0 ? int(std::lround(_width * double(v) / h)) : _width * 9 / 16);
+}
+
 // Has the last edit's first picture still to come?
 bool Server::_AwaitsPicture() const
 {
@@ -991,7 +996,17 @@ void Server::_Handle(JsObject const &msg)
                 _SendStatus("error", "camera " + p.GetString() + " is not on the stage");
                 return;
             }
-            _camera = p;
+            if (_camera != p) {
+                _camera = p;
+                if (_o.height <= 0)
+                    _height = _CameraHeight();
+                if (!_Allocate()) {
+                    g_stop = true;
+                    return;
+                }
+                if (_layoutChanged)
+                    _SendHello();
+            }
         }
         // A free camera for tumbling: a transform over the camera prim in the
         // session layer. No matrix: back to the prim's own.

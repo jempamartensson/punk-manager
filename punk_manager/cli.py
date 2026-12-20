@@ -164,7 +164,12 @@ def cmd_app(a):
     stage, layer, lpath = _stage_with_lighting(a.shot, cfg)
     if not os.path.exists(lpath):
         layer.Save()
-    camera = a.camera or cfg.get("camera") or ""
+    from . import app, comp
+    last = comp.State()
+    last.load(comp.state_path(lpath))
+    if last.camera and not stage.GetPrimAtPath(last.camera):
+        last.camera = ""    # it was taken off the shot
+    camera = a.camera or last.camera or cfg.get("camera") or ""
     if not camera:
         cams = parts.camera_paths(stage)
         if not cams:
@@ -173,7 +178,6 @@ def cmd_app(a):
     if not stage.GetPrimAtPath(camera):
         raise ValueError("camera %s is not on the stage" % camera)
     frame = a.frame if a.frame is not None else stage.GetStartTimeCode()
-    from . import app
     qapp = app.QtWidgets.QApplication.instance() or app.QtWidgets.QApplication([])
     win = app.Window(cfg, a.shot, stage, layer, lpath, camera, frame, a.width, a.device, a.pass_name)
     return app.run(win)

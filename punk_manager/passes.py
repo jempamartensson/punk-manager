@@ -8,7 +8,7 @@ import os
 
 from pxr import Gf, Sdf, Usd, UsdLux, UsdRender
 
-from . import comp
+from . import comp, parts
 
 PASS_ROOT = Sdf.Path("/Render/PunkManager/Passes")
 PASS_TYPES = ("beauty", "matte", "holdout")
@@ -216,8 +216,9 @@ def live_layer_text(stage, layer, groups, hide_domes=False, camera=None, film=No
     """The lighting layer as a live pass's server gets it: the file's content
     plus each light's group, and, for a pass that lies over another, domes
     the camera doesn't see (so the pass has an alpha; Punk Ray patch 196).
-    film: the stock file the camera records on (4.5); without one, a camera that
-    the shot has on film gets the normal sensor."""
+    film: the stock file the cameras record on (4.5); without one, a camera that
+    the shot has on film gets the normal sensor. All cameras: a running server
+    can go to another one, but not change its sensor. camera None: none of it."""
     tmp = Sdf.Layer.CreateAnonymous(".usda")
     tmp.TransferContent(layer)
     for group, paths in groups:
@@ -233,13 +234,14 @@ def live_layer_text(stage, layer, groups, hide_domes=False, camera=None, film=No
                 a = spec.attributes.get("visibleInPrimaryRay") or Sdf.AttributeSpec(
                     spec, "visibleInPrimaryRay", Sdf.ValueTypeNames.Bool)
                 a.default = False
-    sensor = {"pbrt:sensor": "film", "pbrt:filmStock": film} if film else \
-        {"pbrt:sensor": "cie1931"} if camera_film(stage, camera) is not None else {}
-    for name, value in sensor.items() if camera else ():
-        spec = Sdf.CreatePrimInLayer(tmp, camera)
-        a = spec.attributes.get(name) or Sdf.AttributeSpec(
-            spec, name, Sdf.ValueTypeNames.Token if name == "pbrt:sensor" else Sdf.ValueTypeNames.String)
-        a.default = value
+    for cam in sorted({str(camera)} | {str(p) for p in parts.camera_paths(stage)}) if camera else ():
+        sensor = {"pbrt:sensor": "film", "pbrt:filmStock": film} if film else \
+            {"pbrt:sensor": "cie1931"} if camera_film(stage, cam) is not None else {}
+        for name, value in sensor.items():
+            spec = Sdf.CreatePrimInLayer(tmp, cam)
+            a = spec.attributes.get(name) or Sdf.AttributeSpec(
+                spec, name, Sdf.ValueTypeNames.Token if name == "pbrt:sensor" else Sdf.ValueTypeNames.String)
+            a.default = value
     return tmp.ExportToString()
 
 

@@ -925,3 +925,9 @@ PERFPLAN.)
     This was the 3 s gap noted above.
   - It also hides the GPU crash (Punk Ray's FIX.md, 3), as the first move now waits for the new size's picture. It
     doesn't fix it.
+
+- **2026-12-20, camera menu.** The comp window's **Camera** goes to any camera on the shot and is remembered per shot. A live pass's
+  mask now has all cameras, a film stock is put on all of them, and the server takes the picture's height from the
+  new camera's aperture. Final renders still take `--camera` or the config's.
+  - `tests/camera_menu.py`: same servers, and the same picture as a server started on that camera (0.00% apart).
+  - Moore Lane, 21 cameras, CPU, 960 wide: first picture after 0.8-0.9 s, 8 spp after 2.9-3.5 s.
