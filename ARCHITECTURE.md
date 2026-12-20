@@ -456,7 +456,83 @@ keeps writing the linear comp.
 - **Check:** the app's pixels against `ocioconvert`-style results from the same config within one
   8-bit step, a grey ramp and primaries by eye, and the film view against `filmsim.py` with grain,
   halation and sharpness off.
-- **Steps:** (1) OCIO views with the table, (2) film looks, (3) the develop step.
+- **Steps:** (1) OCIO views with the table, (2) film looks: designed in 4.5, (3) the develop step.
+
+### 4.5 Film looks design (2026-12-20): for Jens to agree before any code
+
+**What it delivers.** The Colour menu gets film: pick a film stock and a print stock, and the comp is
+rendered on that film and shown as that print, live, with the light panel working as before. Grain,
+halation and sharpness stay in the develop step (4.4, step 3).
+
+**1. Two choices with different costs.**
+- **Film stock** (a negative or a reversal) decides what the renderer records, so it needs new servers.
+- **Print stock** comes after the render. Changing it only changes the look: no render.
+- A negative starts on the print its file names (`target_print`; Vision3 → Kodak 2383). The
+  synthetic one names none and gets the synthetic print. Reversals have no print.
+
+**2. Where stocks come from.** The JSON files in Punk Ray's `data/film` and `$PUNKRAY_FILM_DIR`, the same
+places the renderer looks. The app lists what is there and copies none: the converted real stocks
+are for local use only. The menu groups them as daylight and tungsten, since a tungsten stock under
+daylight is blue (as it should be, but it looks like a fault if you don't expect it).
+
+**3. The look.** The app runs Punk Ray's `tools/filmsim/make_ocio.py` for the chosen pair and opens the
+config it writes, through `display.py` like any other. A new setting `"filmSim"` says where that folder
+is, because the installed plugin doesn't contain it; without it the menu shows film greyed out with the
+reason. Results are cached in `<outputDir>/.punk/film/`, keyed on the content of the stock files and the
+tool. Measured today:
+- building a look: 0.4–0.7 s (about 1 GB of memory meanwhile), in a worker thread;
+- drawing: 3 ms at 960x701, 6 ms at 1080p, 8 threads. So film needs no baked preview table;
+- against `filmsim.py` without its spatial steps: median 0.5 of an 8-bit step, 99% within 2.5, worst 8 in
+  saturated colours. That is the config's own 33-entry table.
+
+**4. Switching servers.** The sensor goes into the layer text a server starts on (`live_layer_text`:
+`pbrt:sensor` and `pbrt:filmStock` on the camera), never into the saved lighting layer. It joins the
+"structure" in `sync_sessions`, beside light groups and hidden domes, so a changed stock restarts
+every live pass by the path that is there already. (A running server ignores the change: section 6.)
+- **An image is always shown through the look of the sensor it was made with.** Film layers through an
+  ACES view, or the reverse, are wrong colours. Each image carries its stock.
+- **All passes change together.** The old picture stays, in its old look, until every live pass has an
+  image on the new film. The status line says "Changing to Kodak Vision3 250D…".
+- If the new servers fail, the old picture and look stay, and the menu goes back to them.
+
+**5. The app's choice wins over the shot's camera.** A camera that already has `pbrt:sensor film` sets
+the first choice when the app opens. An ACES view then sets `cie1931` for the live servers only.
+
+**6. The light panel on film.**
+- **Exposure** is exact (0.01%), on the light groups and for the picture. The toolbar's exposure comes
+  before the curves, so on film it is the film's exposure: it changes contrast and colour, not
+  only brightness. Its tooltip says so.
+- **Tint** stays instant but is marked "≈" while on film, with a tooltip: the red layer was 0.4–0.5 stops off
+  in the test. **To light** renders it, and that result is the right one; the colour will shift then.
+
+**7. Save EXR on film** writes the layer exposures, linear, as the comp does now, named
+`live_comp.film.vNNN.FRAME.exr`. It gets no chromaticities (they aren't a colour) and its metadata has
+`colorSpace: film layers`, the film and the print. That file is the develop step's input. The app also
+says on saving that other programs need the film look to show it.
+
+**8. Remembered.** The chosen look goes into `<lighting layer>.comp.json`, which also closes the open
+point that the Colour menu isn't remembered.
+
+**Not in this step.** Grain, halation, sharpness; printer lights; a different film per pass (layers of
+two stocks can't be added); film in `punk-manager view`; film in `punk-manager render`'s final frames.
+
+**Check.**
+- `tests/film_groups.py` still passes.
+- New, without a window: the app on the test shot goes ACES → Vision3 250D → another print → ACES. No picture
+  ever pairs images with the wrong look; the print change starts no server; the last ACES picture
+  equals the first; killing a server on film brings film back.
+- The app's pixels against `filmsim.py` (no spatial steps): 99% within 3 eight-bit steps.
+- The saved EXR through `filmsim.py` gives the picture the app showed.
+- By eye on a real display: a daylight and a tungsten stock.
+
+**Steps.** (1) Stocks, the look and its cache in `display.py`; (2) the sensor in the live layer, and all
+passes changing together; (3) the menu, "≈", remembering; (4) the EXR; (5) measurements into section 6.
+
+**Questions.**
+1. The film is the app's choice, not written to the shot's camera (proposed). Final frames from
+   `punk-manager render` then stay ACEScg. Enough for now, or should there be a "Set on camera"?
+2. Should the menu list every stock (20 real, 2 synthetic), or just the four Vision3 and three or
+   four reversals at the top with the rest under "More"? Proposed: the second.
 
 ## 5. Open questions for Jens
 
