@@ -1,0 +1,168 @@
+# Punk-Manager
+
+A USD lighting app. **Step 1 is a usdview test bed:** a usdview plugin plus a
+command line, to prove the workflow and find out where time and memory
+actually go before building the real app.
+
+## What's here
+
+| | |
+|---|---|
+| `punk-manager usdview SHOT` | usdview with a **Punk-Manager** menu and dock panel; the stage opens unloaded |
+| `punk-manager profile SHOT` | times stage open, each part's load, geometry read, and memory; `--trace` writes a Chrome trace; `--render` renders each part with usdrecord; `--imaging` splits a Storm frame per part into compose / UsdImaging populate / Hydra sync / GPU commit (textures) / draw, one process per part |
+| `punk-manager pass list/add/rm` | edit passes on the lighting layer without a UI |
+| `punk-manager render SHOT` | render passes, one population-masked usdrecord process each, then comp them |
+| `punk-manager serve SHOT --pass NAME` | a **render server** for one pass: Punk Ray holds the scene, edits come in over a socket, images go out through shared memory |
+| `punk-manager app SHOT` | the main window: live passes over each other, light groups with exposure and tint in the comp |
+| `punk-manager view SHOT --pass NAME` | a window on a pass's render server: save the lighting layer and the image follows; drag to tumble |
+| `punk-manager meta IMAGE` | show the USD context stored with a render |
+| `punk-manager rebuild IMAGE...` | recreate the passes on the lighting layer from renders alone |
+| `punk-manager test-shot DIR` | a test shot split into Background / Midground / Foreground payloads |
+
+### The panel (usdview › Punk-Manager › Show Panel)
+- **Cache parts:** load or unload Background / Midground / Foreground (payload
+  groups from `punk_manager.json`), with usdview's memory against a budget.
+- **Render passes:** `UsdRenderPass` prims on the lighting layer, built from the
+  current prim selection. The top of the list composites over the ones below,
+  and a new pass goes on top (so building background → midground → foreground
+  stacks them in the right order).
+- **Lights:** exposure as a default value, or keyed at the current frame.
+- **Render:** each pass runs in its own `usdrecord` process with a population
+  mask (its prims + lights + camera), so the render process only composes
+  that pass's part. USD metadata goes into the EXR header (or a
+  `.punk.json` sidecar), then multiple passes are composited to `renders/comp/`.
+
+## Setup
+
+Needs a USD build with usdview and usdrecord on `PATH` (PySide6 or PySide2).
+`punk-manager` puts that build's `lib/python` first (found next to
+`usdview`/`usdrecord` on `PATH`, or set `PUNK_USD_PYTHONPATH` / `"usdPythonPath"`),
+so a pip `usd-core` in `~/.local` can't shadow it; see `punk_manager/usdenv.py`.
+OpenImageIO (Python module or `oiiotool`) is optional; without it, metadata
+goes to sidecars only and there's no comp.
+
+```sh
+cd ~/dev/punk-manager
+pip install -e .            # or just: python -m punk_manager ...
+punk-manager test-shot /tmp/pm --heavy 2000
+punk-manager profile /tmp/pm/shot_010.usda --trace /tmp/pm/trace.json
+punk-manager usdview /tmp/pm/shot_010.usda
+```
+
+The part-by-part workflow, in usdview:
+1. Punk-Manager › Show Panel. Load **Background**, select `/World/Set`,
+   **New from selection** → pass `background`. **Render selected**.
+2. Unload Background, load **Midground**, select `/World/Chars/Rover`, make
+   pass `midground`, render. Same for Foreground.
+3. **Render all** renders every pass and writes `renders/comp/comp.1001.exr`.
+   Set `"imageViewer": ["mplay"]` (or `djv`, `rv`) to open it automatically.
+
+A render process composes its own masked stage, so it doesn't need the part
+loaded in usdview. When memory is tight, unload the part in usdview before
+rendering so the two processes don't hold the same geometry.
+
+### The main window (comp)
+
+```sh
+export HOUDINI_PATH="$HOME/dev/pbrt_hydra/houdini;&"
+punk-manager app /tmp/pm/shot_010.usda        # --pass NAME to start with only that one, --device gpu
+```
+
+Each ticked pass has its own render server. **Lights (comp)** has a row per light group: on, solo,
+exposure in stops, tint. These change the picture without a render; **To light** moves them onto the
+light and renders it. The arrow on a row splits a light into diffuse, specular, refraction, volume
+and what is seen directly, each with its own controls. **Save EXR** (Ctrl+S) writes the linear comp to
+`renders/live_comp/`, a new version each time. **View** switches between the comp, the comp without your changes, the
+renderer's beauty and two difference views (beauty − unadjusted should be black); **Wipe** compares
+two of them. Mouse and keys are as in `view` below, plus `1`–`5` for the views and `F5` for new
+servers. Comp settings are saved next to the lighting layer (`*.comp.json`).
+
+Laying passes over each other needs Punk Ray patch 196 or later (a dome the camera doesn't see); on
+an older one the front pass covers the rest and the status line says so. Check: `tests/comp_check.py SHOT`.
+
+### Live rendering (render servers)
+
+```sh
+export HOUDINI_PATH="$HOME/dev/pbrt_hydra/houdini;&"   # where HdPunkRay's usd_plugins are
+punk-manager serve --build                              # once: builds serve/ against $HFS
+punk-manager view /tmp/pm/shot_010.usda --pass midground
+```
+
+`view` starts `punk-serve` for the pass (the pass's prims, lights and camera, as `render`
+masks them) and shows its image. Whenever the lighting layer's file changes it is sent to the
+server: edit a light in the panel with **Live** on (Render passes box; it opens this window
+for the selected pass and saves the layer as you edit), in a text editor, or from a script.
+Left drag orbits, middle drag pans, the wheel dollies (at a third of the size while dragging),
+`R` goes back to the camera prim, `+`/`-` change the view's exposure. The status line shows
+the time from the last edit to the first image that includes it.
+
+`punk-serve` is a C++ program that links the Houdini install's USD, so the app itself can run
+on any USD build. A server that crashes takes nothing with it: the window keeps the last
+image, starts a new server, gives it the lighting layer and camera again and carries on
+(0.4 s on the test shot). After three servers in a row that end before showing anything it
+stops trying; `F5` tries again. Its log is `renders/.punk/serve_<pass>.log`.
+
+For your own tools, `punk_manager/session.py`'s `Session` is that behaviour without the
+window: `set_layer`, `set_camera`, `set_drag`, `poll()`, `read()`.
+
+In `punk_manager.json` (all optional):
+```json
+"serve": {
+  "hfs": "/opt/hfs22.0.508",
+  "pluginPath": [],
+  "device": "",
+  "settings": {"pbrt:pixelSamples": 64},
+  "aovs": ["key=C.*<L.'key'>"],
+  "inProcess": false
+}
+```
+| Key | Meaning |
+|---|---|
+| `hfs` | the Houdini install; default `$HFS`, then the `usdrecord` command's, then the newest in `/opt` |
+| `pluginPath` | extra `usd_plugins` folders; the ones under `$HOUDINI_PATH` are found by themselves |
+| `device` | `cpu` or `gpu`; default: the renderer's |
+| `settings` | renderer settings for servers, on top of `rendererSettings` |
+| `aovs` | extra AOVs into shared memory, `NAME=SOURCE` |
+| `inProcess` | pbrt inside the server instead of as its child process (slower to first image today) |
+
+The protocol and the shared-memory layout are in `serve/punk_serve.cpp` and `serve/shm.h`;
+`punk_manager/serve.py` is the client. `tests/serve_timing.py SHOT --pass NAME` measures edit
+to first image per kind of edit; `tests/serve_respawn.py SHOT --pass NAME` kills servers and
+checks the session recovers.
+
+### Houdini's USD
+```sh
+export PUNK_USDVIEW="hython $HFS/bin/usdview"
+```
+and in `punk_manager.json`: `"usdrecord": ["hython", "$HFS/bin/usdrecord"]`.
+Renderer names for `"renderer"` are usdrecord's `--renderer` choices
+(e.g. `GL`, `Embree`, or your HdPunkRay plugin's display name).
+
+## punk_manager.json (next to the shot)
+```json
+{
+  "parts": {
+    "bg": {"name": "Background", "paths": ["/World/Set"]},
+    "mg": {"name": "Midground",  "paths": ["/World/Chars"]},
+    "fg": {"name": "Foreground", "paths": ["/World/FX"]}
+  },
+  "memoryBudgetGB": 64,
+  "camera": "/World/Cam",
+  "renderer": "",
+  "imageWidth": 1920,
+  "usdrecord": ["usdrecord"],
+  "imageViewer": []
+}
+```
+
+## Not yet
+
+The target design (render servers, Punk Ray's scene API, the runtime-format scene cache,
+light groups in the comp) and its phases are in `ARCHITECTURE.md`.
+
+- The baked mmap cache and the background bake worker (parts are live
+  payload loads for now). This test bed's profile numbers decide whether
+  that's needed.
+- Matte/holdout behaviour in renders (the pass type is stored, not used yet).
+- The rest of the After Effects-style app (GPU comp maths, catalog). See the UI prototype;
+  `punk-manager app` is its first window.

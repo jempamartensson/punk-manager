@@ -1,0 +1,16 @@
+{
+    "Plugins": [
+        {
+            "Type": "python",
+            "Name": "punk_manager.usdview_plugin",
+            "Info": {
+                "Types": {
+                    "punk_manager.usdview_plugin.PunkManagerPluginContainer": {
+                        "bases": ["pxr.Usdviewq.plugin.PluginContainer"],
+                        "displayName": "Punk-Manager"
+                    }
+                }
+            }
+        }
+    ]
+}

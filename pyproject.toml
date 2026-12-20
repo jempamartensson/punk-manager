@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "punk-manager"
+version = "0.1.0"
+description = "USD lighting app: usdview test bed for part-by-part lighting and pass rendering"
+requires-python = ">=3.9"
+# USD (pxr) comes from your USD or Houdini install, so it isn't listed here.
+# numpy: reading a render server's image (shm.py). The view window needs PySide6 or PySide2.
+dependencies = ["numpy"]
+
+[project.scripts]
+punk-manager = "punk_manager.cli:main"
+
+[tool.setuptools]
+packages = ["punk_manager"]
+
+[tool.setuptools.package-data]
+punk_manager = ["plugInfo.json"]

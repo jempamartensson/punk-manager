@@ -1,0 +1,8 @@
+__pycache__/
+*.egg-info/
+renders/
+*.punk.json
+build/
+.venv/
+*.comp.json
+.*.live.usda
