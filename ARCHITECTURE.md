@@ -449,7 +449,8 @@ keeps writing the linear comp.
   numbers in the progress log.
 - **Film needs a film render.** The layer exposures can't be worked out from an ACEScg image, so
   choosing a film look switches the passes' servers to the film sensor and renders again. Light
-  groups should still add up, since they are made in the same film; to be checked first.
+  groups still add up there (checked 2026-12-20, section 6). A running server ignores a changed
+  sensor, so the switch needs new servers.
 - **Order:** light groups → passes over each other → exposure → film or ACES view → screen. Grain,
   halation and sharpness only in a "develop" step for a still (it calls `tools/filmsim`), not live.
 - **Check:** the app's pixels against `ocioconvert`-style results from the same config within one
@@ -665,3 +666,18 @@ PERFPLAN.)
     600 ms, and it runs in the window's own thread.
   - **Open:** the menu's choice isn't remembered (`"ocioView"` sets the first one). HDR views are in the
     menu, but the window is 8-bit and doesn't tell the monitor about HDR, so they won't look right.
+
+- **2026-12-20, before the film looks: light groups on a film sensor add up** (4.4, step 2).
+  `tests/film_groups.py`: the test shot through `punk-serve`, one group per light, 320 wide, 64 spp;
+  the synthetic negative on CPU and GPU, Kodak Vision3 250D on CPU.
+  - Groups against the picture: at most 4.9e-4 off in any pixel, half-float rounding, the same as on the
+    normal sensor. No negative layer exposures. A free camera stays a film camera.
+  - Exposure in the comp is still exact: key +1 stop differs 0.01% from the light's own.
+  - **A changed `pbrt:sensor` doesn't reach a running server:** the picture stays the old sensor's. A new
+    server has it. Cause not looked for (the delegate reads it when the camera's parameters are dirty).
+  - **Tint is a worse approximation on film:** a key tinted (1, 0.6, 0.3) on the light changes the layers
+    by (1.43, 0.60, 0.28) on the synthetic stock and (1.34, 0.57, 0.26) on the Kodak, against
+    (1.02, 0.62, 0.29) on the normal sensor. So the red layer is 0.4-0.5 stops brighter than the comp shows.
+  - Punk Ray's `lightgroup_aovs.py` with a film camera (glass, metal, an emissive ball, a volume) adds up
+    too, CPU and GPU. husk converts its files to Rec.709, which is wrong for film layers (it makes
+    some negative); `punk-serve` doesn't.
