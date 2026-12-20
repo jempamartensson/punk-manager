@@ -10,7 +10,8 @@ requires-python = ">=3.9"
 license = { text = "Apache-2.0" }
 # USD (pxr) comes from your USD or Houdini install, so it isn't listed here.
 # numpy: reading a render server's image (shm.py). The view window needs PySide6 or PySide2.
-dependencies = ["numpy"]
+# opencolorio: the display views (display.py); 2.5 or later reads Houdini 22's config.
+dependencies = ["numpy", "opencolorio>=2.5"]
 
 [project.scripts]
 punk-manager = "punk_manager.cli:main"

@@ -81,6 +81,12 @@ Laying passes over each other needs Punk Ray patch 196 or later (a dome the came
 an older one the front pass covers the rest and the status line says so. Checks: `tests/comp_check.py SHOT`, and
 `tests/comp_flicker.py SHOT` for steady brightness while edits render on a busy machine.
 
+**Colour** in the toolbar picks how the picture is shown: the views of an OpenColorIO config, ACES 2.0 SDR
+first. The config is `$OCIO`, else `"ocio"` in `punk_manager.json`, else Houdini's. `"ocioDisplay"` and
+`"ocioView"` set what it starts with, for example `"Display P3 - Display"` for a P3 monitor. While
+something changes or renders, ACES views are drawn through a table, mostly within one 8-bit step; the
+exact picture follows when the render is done. Saved EXRs stay linear. Check: `tests/display_check.py`.
+
 ### Live rendering (render servers)
 
 ```sh
@@ -153,6 +159,7 @@ Renderer names for `"renderer"` are usdrecord's `--renderer` choices
   "renderer": "",
   "imageWidth": 1920,
   "usdrecord": ["usdrecord"],
+  "ocio": "", "ocioDisplay": "", "ocioView": "",
   "imageViewer": []
 }
 ```

@@ -288,7 +288,8 @@ def write_exr(path, rgb, alpha, meta=None, space="Rec.709"):
 
 
 def to_display(rgb, exposure=0.0, space="Rec.709"):
-    """Linear scene-referred RGB -> 8-bit sRGB. No OCIO or film model yet."""
+    """Linear scene-referred RGB -> 8-bit sRGB, no tone mapping: what the windows
+    show without OpenColorIO (display.py)."""
     x = rgb if exposure == 0.0 else rgb * np.float32(2.0 ** exposure)
     if TO_REC709[space] is not None:
         x = x @ TO_REC709[space].T

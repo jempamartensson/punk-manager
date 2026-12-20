@@ -38,6 +38,12 @@ DEFAULTS = {
     # Render servers (punk-manager serve / view; see serve.py and the README):
     # "hfs", "pluginPath", "device", "settings", "aovs", "inProcess", "binary".
     "serve": {},
+    # Colours on screen (display.py): an OCIO config ($OCIO comes first; empty means
+    # Houdini's), and the display and view to start with, by the names in it. Empty
+    # means the config's default display, and its ACES 2.0 SDR view if it has one.
+    "ocio": "",
+    "ocioDisplay": "",
+    "ocioView": "",
     # Camera prim path. Empty means usdview's current camera, else usdrecord's default.
     "camera": "",
     "imageWidth": 1920,

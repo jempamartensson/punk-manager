@@ -23,7 +23,7 @@ try:
 except ImportError:  # an older USD build's Qt
     from PySide2 import QtCore, QtGui, QtWidgets
 
-from . import comp, config as cfgmod, passes, parts, session
+from . import comp, config as cfgmod, display, passes, parts, session
 from .view import Canvas, _rotation, _translation
 
 VIEWS = ("Comp", "Unadjusted", "Beauty", "Beauty - unadjusted", "Comp - unadjusted")
@@ -165,6 +165,7 @@ class Window(QtWidgets.QMainWindow):
         self.lighting_path, self.camera, self.frame = lighting_path, camera, frame
         self.width_, self.device = width, device
         self.space = comp.working_space(cfg)
+        self.displays = display.Displays(cfg, self.space)
         self.state = comp.State()
         self.state_path = os.path.splitext(lighting_path)[0] + ".comp.json"
         self.groups, self.aov_names, self.aov_specs = [], {}, []
@@ -201,6 +202,13 @@ class Window(QtWidgets.QMainWindow):
         self._fill_layers()
         self.resizeDocks([self.pass_dock, self.light_dock], [180, 450], QtCore.Qt.Horizontal)
         self._stamp_seen = self._stamp()
+        self._exact = QtCore.QTimer(self)     # the exact colours, once nothing moves
+        self._exact.setSingleShot(True)
+        self._exact.setInterval(150)
+        self._exact.timeout.connect(self._draw_exact)
+        if self.displays.problem:
+            print(self.displays.problem, flush=True)
+            self.statusBar().showMessage(self.displays.problem, 15000)
         self._save_timer = QtCore.QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(lambda: self.state.save(self.state_path))
@@ -239,11 +247,52 @@ class Window(QtWidgets.QMainWindow):
         self.exp_spin.setToolTip("Display exposure: the view only")
         self.exp_spin.valueChanged.connect(self._set_exposure)
         bar.addWidget(self.exp_spin)
+        bar.addWidget(QtWidgets.QLabel("  Colour "))
+        self.look_button = QtWidgets.QToolButton()
+        self.look_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.look_button.setToolTip("How the picture's colours are shown. Saved EXRs stay linear.\n"
+                                    "Config: %s" % (self.displays.path or "none"))
+        self.look_menu = QtWidgets.QMenu(self)
+        self.look_button.setMenu(self.look_menu)
+        self._fill_looks()
+        bar.addWidget(self.look_button)
         bar.addSeparator()
         self.save_action = bar.addAction("Save EXR")
         self.save_action.setShortcut(QtGui.QKeySequence.Save)
         self.save_action.setToolTip("Save the comp as a new version of a linear EXR (Ctrl+S)")
         self.save_action.triggered.connect(lambda *_: self.save_comp())
+
+    def _fill_looks(self):
+        """The current display's views, then the other displays with theirs."""
+        now, menu = self.displays.look, self.look_menu
+        for a in menu.actions():
+            if a.menu():
+                a.menu().deleteLater()
+        menu.clear()
+
+        def add(to, name):
+            for v in self.displays.views(name):
+                a = to.addAction(v)
+                a.setCheckable(True)
+                a.setChecked((name, v) == (now.display, now.view))
+                a.triggered.connect(lambda *_, n=name, v=v: self.set_look(n, v))
+        menu.addSection(now.display)
+        add(menu, now.display)
+        others = [n for n in self.displays.displays() if n != now.display]
+        if others:
+            menu.addSection("Other displays")
+        for name in others:
+            add(menu.addMenu(name), name)
+        self.look_button.setText(now.view)
+
+    def set_look(self, name, view):
+        try:
+            self.displays.choose(name, view)
+        except RuntimeError as e:
+            self.statusBar().showMessage("Colour: %s" % e, 10000)
+        self.dirty = True
+        # Not now: this can be the click on one of the menu's own actions.
+        QtCore.QTimer.singleShot(0, self._fill_looks)
 
     def _build_docks(self):
         self.pass_list = QtWidgets.QListWidget()
@@ -615,13 +664,29 @@ class Window(QtWidgets.QMainWindow):
             (t is None and r.session and not r.session.client) or
             (t is not None and (r.msg["editId"] if r.msg else 0) < t)
             for r in self.live_runs() for t in [c["targets"].get(r.name, 0)])]
-        cache = {}
+        if self._draw({}, False):
+            self.comp_ms = 1000 * (time.perf_counter() - t0)
+            if self.displays.look.approximate:
+                self._exact.start()
+
+    def _draw_exact(self):
+        """The same picture once more, without the display table's small errors.
+        Not while a pass renders: it needs the same cores, and the window would
+        stand still for it. The last image starts the timer again."""
+        if self.dirty or self.canvas._mode:    # still moving
+            self._exact.start()
+        elif self.shown and all(r.msg and r.msg["converged"] for r in self.live_runs()):
+            self._draw(self.shown["linear"], True)
+
+    def _draw(self, cache, exact):
+        """Show the view (and the wipe's) from the linear images in cache, which
+        it fills as needed. False when there is nothing to show yet."""
         self.stats = None
 
         def view(i):
             if i < 3:
                 img = self._image(i, cache)
-                return None if img is None else comp.to_display(img, self.exposure, self.space)
+                return None if img is None else self.displays.look.rgb8(img, self.exposure, exact)
             a, b = self._image(2 if i == 3 else 0, cache), self._image(1, cache)
             if a is None or b is None:
                 return None
@@ -630,7 +695,7 @@ class Window(QtWidgets.QMainWindow):
 
         out = view(self.view)
         if out is None:
-            return
+            return False
         self.canvas.wipe = None
         if self.wipe_view is not None:
             other = view(self.wipe_view)
@@ -640,9 +705,9 @@ class Window(QtWidgets.QMainWindow):
                 out = out.copy()
                 out[:, x:] = other[:, x:]
                 self.canvas.wipe = f
-        self.shown = {"linear": cache, "display": out}
+        self.shown = {"linear": cache, "display": out, "exact": exact or not self.displays.look.approximate}
         self.canvas.show_rgb8(out)
-        self.comp_ms = 1000 * (time.perf_counter() - t0)
+        return True
 
     def update_status(self):
         bits = []
@@ -739,6 +804,7 @@ class Window(QtWidgets.QMainWindow):
 
     def closeEvent(self, e):
         self.timer.stop()
+        self._exact.stop()
         self._save_timer.stop()
         try:
             self.state.save(self.state_path)

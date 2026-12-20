@@ -423,10 +423,10 @@ building and are open to change.
 - **Save EXR** writes the linear comp, half-float premultiplied RGBA, to
   `<outputDir>/live_comp/live_comp.vNNN.FRAME.exr`, always a new version. Its metadata has the
   passes, comp settings and free camera; `punk-manager rebuild` makes the passes from it.
-- **Left of A3:** per-pass light settings, the film model and OCIO after the sum, denoised views,
+- **Left of A3:** per-pass light settings, the film looks (4.4, steps 2 and 3), denoised views,
   the "report" action, GPU comp maths.
 
-### 4.4 Display design: OCIO and the film model (2026-12-20): for Jens to agree before any code
+### 4.4 Display design: OCIO and the film model (2026-12-20; step 1 agreed and built)
 
 What the comp goes through on its way to the screen. The comp itself stays linear, and Save EXR
 keeps writing the linear comp.
@@ -437,14 +437,16 @@ keeps writing the linear comp.
   which need the whole image, and curves, dyes and printing, which are per pixel and which
   `make_ocio.py` also writes as an OCIO config.
 - **OCIO for every look.** The app gets a view menu from an OCIO config: `$OCIO`, else `"ocio"` in
-  `punk_manager.json`, else Houdini's ACEScg config (`$HFS/packages/ocio/cg-config-*`). The film looks
+  `punk_manager.json`, else Houdini's (`$HFS/packages/ocio/houdini-config-*`; `cg-config` has no ACES
+  1.0 view), else one inside the library. It starts on ACES 2.0 SDR (Jens, 2026-12-20). The film looks
   are then just more views, from Punk Ray's own config; no film code is copied here.
 - **Library:** PyPI's `opencolorio` (2.6 reads Houdini 22's config; the system's 2.1 doesn't), as a new
   dependency. Without it the window falls back to today's plain sRGB.
 - **Speed,** measured on random pixels, 8 threads: ACES 2.0 SDR 28 ms at 960x701 and 85 ms at 1080p,
   ACES 1.0 12 and 35 ms, no tone mapping 2 and 4 ms. ACES 2.0 at 1080p is too slow on top of the
   comp while a slider moves. Proposal: bake the chosen view into a 3D table when it is picked and
-  look up in that while something moves, then show the exact result when it stops. To be measured.
+  look up in that while something moves, then show the exact result when it stops. Built that way;
+  numbers in the progress log.
 - **Film needs a film render.** The layer exposures can't be worked out from an ACEScg image, so
   choosing a film look switches the passes' servers to the film sensor and renders again. Light
   groups should still add up, since they are made in the same film; to be checked first.
@@ -650,3 +652,16 @@ PERFPLAN.)
     without a restart meant "nothing to do") ran out on a busy machine, and pixels arriving between
     copying the image and reading the render's stats counted as copied. Six copies of
     `tests/serve_edits.py` at once, 504 camera moves: none wrong (1 in 180 with only the timer fixed).
+
+- **2026-12-20, OCIO views (4.4, step 1).** `punk_manager/display.py`, the Colour menu in the app, the
+  same first view in `view`. New dependency: `opencolorio`; without it, plain sRGB and a message.
+  - **Right:** every view of Houdini's config is the same as `hoiiotool`'s result after rounding, on a
+    chart of all hues over 16 stops (`tests/display_check.py`).
+  - **Fast:** 1080p, 8 threads: ACES 2.0 SDR 67 ms exact, 3.5 ms through the table (65 entries a side,
+    log2 from -12 to +10 stops about middle grey, tetrahedral; 17 ms to bake).
+  - **Close:** the table against exact, in 8-bit steps: on a render 0.17 on average and never more than
+    1; on the chart 0.23 on average, 99% within 1, worst 27 in the most saturated colours.
+  - The exact picture waits until every live pass is done: with the cores busy rendering it took
+    600 ms, and it runs in the window's own thread.
+  - **Open:** the menu's choice isn't remembered (`"ocioView"` sets the first one). HDR views are in the
+    menu, but the window is 8-bit and doesn't tell the monitor about HDR, so they won't look right.

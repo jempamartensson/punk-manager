@@ -256,6 +256,36 @@ try:
             got = comp.to_display(patch, 0.0, "ACEScg")[0].astype(int)
             check(np.abs(got - [[255, 0, 0], [118, 118, 118], [255, 255, 255]]).max() <= 2,
                   "ACEScg red, grey and white display as they should: %s" % got.tolist())
+            # What the window shows: the table while things change, then the exact view.
+            look = win.displays.look
+            check(look.view.startswith("ACES 2.0 - SDR") and win.look_button.text() == look.view, "it shows %s" % look.view)
+            win.dirty = True
+            win.pump()
+            quick, was_exact = win.shown["display"], win.shown["exact"]
+            check(not was_exact and spin(until=lambda: win.shown["exact"], timeout=5), "the exact view follows the quick one")
+            r0 = win.live_runs()[0]
+            r0.msg["converged"] = False
+            win.dirty = True
+            spin(0.5)
+            held = not win.shown["exact"]
+            r0.msg["converged"] = True
+            win.dirty = True
+            check(held and spin(until=lambda: win.shown["exact"], timeout=5), "but not while a pass renders")
+            full = win.shown["display"]
+            off = np.abs(full.astype(int) - quick.astype(int)).max(axis=2)
+            check(np.array_equal(full, look.rgb8(want)) and off.mean() < 1 and np.percentile(off, 99) <= 4,
+                  "quick against exact: %.2f of 255 on average, 99%% within %d, worst %d" % (
+                      off.mean(), np.percentile(off, 99), off.max()))
+            shot("9_aces2")
+            plain_view = next(v for v in win.displays.views(look.display) if v == "Un-tone-mapped")
+            next(x for x in win.look_menu.actions() if x.text() == plain_view).trigger()
+            spin(0.3)
+            check(win.look_button.text() == plain_view and win.shown["exact"]
+                  and [x.text() for x in win.look_menu.actions() if x.isChecked()] == [plain_view]
+                  and np.abs(win.shown["display"].astype(int) - comp.to_display(want, 0.0, win.space)).max() <= 2,
+                  "the menu switches to %s, the same as the old plain sRGB" % plain_view)
+            shot("10_untonemapped")
+            check(np.array_equal(image(0), want), "the linear comp doesn't depend on the view")
             m = exrmeta.read(path)
             check([p["name"] for p in m["passes"]] == [r.name for r in win.live_runs()]
                   and m["comp"]["layers"], "it holds the passes and the comp settings")

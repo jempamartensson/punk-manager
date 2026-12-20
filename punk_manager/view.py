@@ -23,7 +23,7 @@ try:
 except ImportError:  # an older USD build's Qt
     from PySide2 import QtCore, QtGui, QtWidgets
 
-from . import comp
+from . import comp, display
 
 
 def _rotation(axis, angle):
@@ -106,7 +106,11 @@ class Viewer(QtWidgets.QMainWindow):
         super().__init__()
         self.session, self.lighting_path = session, lighting_path
         self.exposure = 0.0
-        self.space = comp.working_space(session.cfg)
+        self.look = display.Displays(session.cfg, comp.working_space(session.cfg)).look
+        self._exact = QtCore.QTimer(self)     # the exact colours, once nothing moves
+        self._exact.setSingleShot(True)
+        self._exact.setInterval(150)
+        self._exact.timeout.connect(lambda: self.refresh(exact=True))
         self.last_ms = None
         self.respawn_s = None
         self.setWindowTitle("Punk-Manager view: " + title)
@@ -169,12 +173,15 @@ class Viewer(QtWidgets.QMainWindow):
         elif ev["state"] == "failed":
             print(ev["message"])
 
-    def refresh(self):
+    def refresh(self, exact=False):
         try:
             images, _ = self.session.read(("color",))
         except (RuntimeError, TimeoutError, ValueError):
             return
-        self.canvas.show_rgb8(comp.to_display(images["color"][..., :3], self.exposure, self.space))
+        self.canvas.show_rgb8(self.look.rgb8(images["color"][..., :3], self.exposure, exact))
+        # Exact only when the render is done: it needs the same cores.
+        if self.look.approximate and not exact and self.session.last_image["converged"]:
+            self._exact.start()
 
     def update_status(self):
         s = self.session
@@ -279,6 +286,7 @@ class Viewer(QtWidgets.QMainWindow):
 
     def closeEvent(self, e):
         self.timer.stop()
+        self._exact.stop()
         if self.notifier:
             self.notifier.setEnabled(False)
         self.session.close()
