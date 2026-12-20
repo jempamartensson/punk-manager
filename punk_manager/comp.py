@@ -9,6 +9,19 @@ import os
 
 import numpy as np
 
+# The renderer's RGB (its "working space") -> linear Rec.709, the display's.
+# ACEScg (AP1, D60) with Bradford adaptation to D65.
+TO_REC709 = {
+    "ACEScg": np.array([[1.70505, -0.62179, -0.08326],
+                        [-0.13026, 1.14080, -0.01055],
+                        [-0.02400, -0.12897, 1.15297]], np.float32),
+    "Rec.709": None,
+}
+CHROMATICITIES = {  # for EXR headers: red, green, blue, white as x, y
+    "ACEScg": (0.713, 0.293, 0.165, 0.830, 0.128, 0.044, 0.32168, 0.33767),
+    "Rec.709": (0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290),
+}
+
 OTHER = "other"   # light that belongs to no group (punkray:lightgroupOther)
 
 
@@ -17,6 +30,16 @@ OTHER = "other"   # light that belongs to no group (punkray:lightgroupOther)
 # up to the light.
 PARTS = (("Diffuse", "anyDiffuse"), ("Specular", "specular"), ("Refraction", "transmission"),
          ("Volume", "volume"), ("Seen directly", "directEmission"))
+
+
+def working_space(cfg):
+    """The colour space of the images a pass's server makes. Punk Ray works in
+    ACEScg unless pbrt:workingSpace says otherwise; others are taken as Rec.709."""
+    if (cfg.get("renderer") or "Punk Ray") != "Punk Ray":
+        return "Rec.709"
+    settings = dict(cfg.get("rendererSettings") or {}, **((cfg.get("serve") or {}).get("settings") or {}))
+    name = str(settings.get("pbrt:workingSpace", "acescg")).lower()
+    return "Rec.709" if name in ("lin_rec709", "lin_srgb", "srgb", "rec709") else "ACEScg"
 
 
 class Layer:
@@ -238,7 +261,7 @@ def heat(x):
     return np.stack([r, g, np.clip(b, 0, 1)], axis=2).astype(np.float32)
 
 
-def write_exr(path, rgb, alpha, meta=None):
+def write_exr(path, rgb, alpha, meta=None, space="Rec.709"):
     """The comp as a half-float EXR: linear, premultiplied RGBA."""
     try:
         import OpenImageIO as oiio
@@ -248,6 +271,7 @@ def write_exr(path, rgb, alpha, meta=None):
     h, w = rgb.shape[:2]
     spec = oiio.ImageSpec(w, h, 4, oiio.HALF)
     spec.attribute("compression", "zip")
+    spec.attribute("chromaticities", oiio.TypeDesc("float[8]"), CHROMATICITIES[space])
     if meta:
         spec.attribute(exrmeta.KEY, json.dumps(meta, sort_keys=True))
     pixels = np.ascontiguousarray(np.concatenate([rgb, alpha[..., None]], axis=2).astype(np.float32))
@@ -263,9 +287,11 @@ def write_exr(path, rgb, alpha, meta=None):
     os.replace(tmp, path)
 
 
-def to_display(rgb, exposure=0.0):
+def to_display(rgb, exposure=0.0, space="Rec.709"):
     """Linear scene-referred RGB -> 8-bit sRGB. No OCIO or film model yet."""
     x = rgb if exposure == 0.0 else rgb * np.float32(2.0 ** exposure)
+    if TO_REC709[space] is not None:
+        x = x @ TO_REC709[space].T
     x = np.clip(x, 0.0, 1.0)
     x = np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(x, 1 / 2.4) - 0.055)
     return np.ascontiguousarray((x * 255.0 + 0.5).astype(np.uint8))

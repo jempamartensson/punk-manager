@@ -23,12 +23,7 @@ try:
 except ImportError:  # an older USD build's Qt
     from PySide2 import QtCore, QtGui, QtWidgets
 
-
-def to_display(rgb, exposure=0.0):
-    """Linear scene-referred RGB -> 8-bit sRGB. No OCIO yet (A3)."""
-    x = np.clip(rgb * (2.0 ** exposure), 0.0, 1.0)
-    x = np.where(x <= 0.0031308, 12.92 * x, 1.055 * np.power(x, 1 / 2.4) - 0.055)
-    return np.ascontiguousarray((x * 255.0 + 0.5).astype(np.uint8))
+from . import comp
 
 
 def _rotation(axis, angle):
@@ -111,6 +106,7 @@ class Viewer(QtWidgets.QMainWindow):
         super().__init__()
         self.session, self.lighting_path = session, lighting_path
         self.exposure = 0.0
+        self.space = comp.working_space(session.cfg)
         self.last_ms = None
         self.respawn_s = None
         self.setWindowTitle("Punk-Manager view: " + title)
@@ -178,7 +174,7 @@ class Viewer(QtWidgets.QMainWindow):
             images, _ = self.session.read(("color",))
         except (RuntimeError, TimeoutError, ValueError):
             return
-        self.canvas.show_rgb8(to_display(images["color"][..., :3], self.exposure))
+        self.canvas.show_rgb8(comp.to_display(images["color"][..., :3], self.exposure, self.space))
 
     def update_status(self):
         s = self.session

@@ -163,8 +163,8 @@ def remove_light_key(stage, path, time):
 # --- light groups and the layer a live pass renders (ARCHITECTURE.md 4.3) -----
 
 GROUP_ATTRS = ("pbrt:lightGroup", "karma:light:lpetag")
-MAX_IMAGES = 28   # a server image holds 32 AOVs, 4 of them its own (serve/shm.h)
-MAX_GROUPS = 26   # leaves room for "other" and a spare
+MAX_IMAGES = 27   # a server image holds 32 AOVs, 5 of them its own (serve/shm.h)
+MAX_GROUPS = 26   # leaves room for "other"
 
 
 def light_groups(stage):

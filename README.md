@@ -78,7 +78,8 @@ two of them. Mouse and keys are as in `view` below, plus `1`–`5` for the views
 servers. Comp settings are saved next to the lighting layer (`*.comp.json`).
 
 Laying passes over each other needs Punk Ray patch 196 or later (a dome the camera doesn't see); on
-an older one the front pass covers the rest and the status line says so. Check: `tests/comp_check.py SHOT`.
+an older one the front pass covers the rest and the status line says so. Checks: `tests/comp_check.py SHOT`, and
+`tests/comp_flicker.py SHOT` for steady brightness while edits render on a busy machine.
 
 ### Live rendering (render servers)
 

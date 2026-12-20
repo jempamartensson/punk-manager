@@ -130,6 +130,8 @@ struct Aov {
     bool IsInt() const { return HdGetComponentFormat(format) == HdFormatInt32; }
 };
 
+constexpr char kSampleCount[] = "punkray:sampleCount";
+
 // "NAME" (one of Hydra's: color, depth, primId, instanceId) or "NAME=SOURCE".
 // A source with a light path expression in it ("C.*<L.'key'>") is an lpe.
 Aov ParseAov(std::string const &spec)
@@ -154,7 +156,7 @@ Aov ParseAov(std::string const &spec)
     a.type = a.source.find('<') != std::string::npos || a.source.find(".*") != std::string::npos
                  ? "lpe" : "raw";
     const bool scalar = a.source == "Af" || a.source == "Pz" || a.source == "depth" ||
-                        a.source == "Oc" || a.source == "punkray:occlusion";
+                        a.source == "Oc" || a.source == "punkray:occlusion" || a.source == kSampleCount;
     a.format = scalar ? HdFormatFloat32 : HdFormatFloat32Vec3;
     a.clear = scalar ? VtValue(0.f) : VtValue(GfVec3f(0));
     return a;
@@ -206,13 +208,13 @@ public:
 private:
     bool _OpenStage();
     bool _InitHydra();
-    void _SetAovs(std::vector<std::string> const &specs);
+    void _SetAovs(std::vector<std::string> specs);
     bool _Allocate();  // render buffers and shared memory for the current size
     bool _MapShm(int capW, int capH);
     void _RenderSize(int *w, int *h) const;
     void _Step();
     void _Publish();
-    bool _TileMissing(std::vector<void *> const &maps) const;
+    bool _FirstSampleDone(std::vector<void *> const &maps) const;
     void _PollStats();
 
     bool _Listen();
@@ -256,7 +258,7 @@ private:
     int _capW = 0, _capH = 0;
     uint64_t _images = 0;
     uint64_t _pendingSum = 0;     // the image seen last time, not shown yet
-    double _lastChange = 0;  // when the buffers last changed between two looks
+    bool _sampleDone = false;  // at the last look, every pixel had a sample
     double _heldSince = 0;   // an image with tiles missing is waiting since then
 
     // Which edit an image includes: an edit is in the image once the delegate
@@ -265,6 +267,7 @@ private:
     int _lastEditGeneration = 0, _generation = 0;
     double _lastEditTime = 0, _editStepTime = 0, _lastElapsed = 0, _elapsed = 0;
     bool _hadFirstPixel = false;
+    bool _renderOwed = false;  // an edit reached the delegate; its render hasn't started
     bool _editTimed = true;
     int _spp = 0;
     std::string _stageLabel, _device;
@@ -427,8 +430,13 @@ bool Server::_InitHydra()
     return true;
 }
 
-void Server::_SetAovs(std::vector<std::string> const &specs)
+void Server::_SetAovs(std::vector<std::string> specs)
 {
+    // Always last, see _FirstSampleDone.
+    if (_rendererName == "Punk Ray") {
+        specs.resize(std::min(specs.size(), size_t(PUNK_SHM_MAX_AOVS) - 1));
+        specs.push_back(std::string("samples=") + kSampleCount);
+    }
     for (Aov &a : _aovs)
         if (a.buffer)
             _delegate->DestroyBprim(a.buffer);
@@ -560,11 +568,27 @@ void Server::_PollStats()
     // again. "No longer converged" isn't enough: the delegate says that as soon
     // as it has a change, but starts renders at most every 0.1 s, and until
     // then the buffers hold the image from before the edit.
-    if (_elapsed + 1e-4 < _lastElapsed || (_hadFirstPixel && !firstPixel))
+    // These numbers are read after the engine copied the image: pixels that
+    // came in between are in the stats but not in the buffers. Only a first
+    // pixel that this render already had at the last look is in them.
+    bool inBuffers = firstPixel && _hadFirstPixel;
+    if (_elapsed + 1e-4 < _lastElapsed || (_hadFirstPixel && !firstPixel)) {
         ++_generation;
+        _renderOwed = false;
+        inBuffers = false;
+        // The delegate leaves an AOV's buffer as it was until the new render
+        // sends some of it: the old counts would say "complete" for an image
+        // with one tile in it.
+        _sampleDone = false;
+        if (!_aovs.empty() && _aovs.back().source == kSampleCount)
+            if (void *count = _aovs.back().buffer->Map()) {
+                memset(count, 0, size_t(_bufW) * _bufH * 4);
+                _aovs.back().buffer->Unmap();
+            }
+    }
     _lastElapsed = _elapsed;
     _hadFirstPixel = firstPixel;
-    if (firstPixel && _generation > _lastEditGeneration)
+    if ((inBuffers || converged) && _generation > _lastEditGeneration)
         _shownEdit = _lastEdit;
     const double total = number("samples_per_pixel", 0.0);
     _spp = int(std::floor(number("fractionDone", 0.0) * total + 1e-6));
@@ -601,21 +625,27 @@ void Server::_Step()
     HdTaskSharedPtrVector tasks{_task};
     if (g_debug && _dirty)
         Log("execute...");
+    const bool wasConverged = _task->IsConverged();
     _engine.Execute(_index.get(), &tasks);
     if (g_debug && _dirty)
         Log("...executed, converged %d", int(_task->IsConverged()));
     const bool wasDirty = _dirty;
     _dirty = false;
+    // A finished render that isn't finished any more: the edit does change the
+    // image, and a render with it will come, however long that takes.
+    if (wasDirty && wasConverged && !_task->IsConverged())
+        _renderOwed = true;
     const int generation = _generation;
     _PollStats();
     // An edit the renderer has nothing to do for (a comment, a pass's
     // definition) starts no render: it is in the image that is already
-    // there. The delegate starts a render at most 0.1 s after a change, so
-    // without one by then (or with the image finished) the edit is shown.
+    // there, if that one is finished. While one is rendering there is no
+    // telling but time: the delegate starts a render at most 0.1 s after a
+    // change, and a busy machine needs longer to get it going.
     if (wasDirty && _shownEdit != _lastEdit && _editStepTime == 0)
         _editStepTime = Now();
     if (_shownEdit != _lastEdit && _generation == _lastEditGeneration && _editStepTime != 0 &&
-        (_task->IsConverged() || Now() - _editStepTime > 0.25))
+        (_task->IsConverged() || (!_renderOwed && Now() - _editStepTime > 1.0)))
         _shownEdit = _lastEdit;
     if (g_debug && generation != _generation)
         Log("render %d started %.1f ms after edit %llu", _generation,
@@ -623,47 +653,20 @@ void Server::_Step()
     _Publish();
 }
 
-// True when a tile of one of the new color images is all zero where the image
-// published last (still in shared memory, maybe at another size) was lit.
-// pbrt sends 128-pixel tiles (util/display.cpp) and leaves out all-zero ones.
-bool Server::_TileMissing(std::vector<void *> const &maps) const
+// Whether every pixel has a sample. The count is asked for last, and pbrt sends
+// a tile's channels in order, so then every tile of every AOV is here too.
+// Nothing else says so: pbrt sends by the clock, also in the middle of the first
+// sample, and leaves out tiles that are all zero.
+bool Server::_FirstSampleDone(std::vector<void *> const &maps) const
 {
-    constexpr int tile = 128, samples = 16;
-    auto *h = reinterpret_cast<PunkShmHeader const *>(_shm);
-    auto *table = reinterpret_cast<PunkShmAov const *>(_shm + sizeof(PunkShmHeader));
-    const int ow = int(h->width), oh = int(h->height);
-    if (_images == 0)
-        return false;  // the very first image: anything is better than nothing
-    if (ow <= 0 || oh <= 0)
-        return true;   // new shared memory (other AOVs, a larger image): can't tell
-    for (size_t i = 0; i < _aovs.size(); ++i) {
-        const size_t comps = _aovs[i].Components();
-        if (!maps[i] || _aovs[i].IsInt() || comps < 3)
-            continue;
-        const auto *now = static_cast<const float *>(maps[i]);
-        const auto *old = reinterpret_cast<const float *>(_shm + table[i].offset);
-        auto lit = [](const float *p) { return p[0] != 0 || p[1] != 0 || p[2] != 0; };
-        // Tiles count from the top of the image, rows here from the bottom.
-        for (int top = 0; top < _bufH; top += tile)
-            for (int x0 = 0; x0 < _bufW; x0 += tile) {
-                const int y1 = _bufH - top, y0 = std::max(y1 - tile, 0), x1 = std::min(x0 + tile, _bufW);
-                bool dark = true;
-                for (int y = y0; y < y1 && dark; ++y)
-                    for (int x = x0; x < x1 && dark; ++x)
-                        dark = !lit(now + (size_t(y) * _bufW + x) * comps);
-                if (!dark)
-                    continue;
-                int was = 0;
-                for (int j = 0; j < samples; ++j)
-                    for (int k = 0; k < samples; ++k) {
-                        const int x = x0 + (x1 - x0) * k / samples, y = y0 + (y1 - y0) * j / samples;
-                        was += lit(old + (size_t(int64_t(y) * oh / _bufH) * ow + int64_t(x) * ow / _bufW) * comps);
-                    }
-                if (was * 2 >= samples * samples)
-                    return true;
-            }
-    }
-    return false;
+    if (_aovs.empty() || _aovs.back().source != kSampleCount || !maps.back())
+        return true;  // another renderer: no way to know
+    const auto *count = static_cast<const float *>(maps.back());
+    const size_t np = size_t(_bufW) * _bufH;
+    for (size_t i = 0; i < np; ++i)
+        if (!(count[i] > 0))
+            return false;
+    return true;
 }
 
 void Server::_Publish()
@@ -702,21 +705,18 @@ void Server::_Publish()
                 }
             }
         }
-        const double now = Now();
         bool settled = sum == _pendingSum;
         _pendingSum = sum;
-        if (!settled)
-            _lastChange = now;
-        // On a busy machine tiles can be further apart than one look. A tile
-        // that was lit and is now all zero probably hasn't come yet: wait for
-        // the first sample to be done (progress is above 0 before that) and a
-        // longer quiet, but not forever: an edit can also turn a tile black.
-        if (_TileMissing(maps)) {
+        // The engine copies the color before the count, so the count can be
+        // newer: it has to be complete at the last look too. A first sample that
+        // takes very long is shown as far as it is, and so is the first image.
+        const bool done = _FirstSampleDone(maps), both = done && _sampleDone;
+        _sampleDone = done;
+        if (!both && _images > 0) {
             if (_heldSince == 0)
-                _heldSince = now;
-            settled = settled && ((_spp >= 1 && now - _lastChange > 0.06) || now - _heldSince > 3.0);
-        } else
-            _heldSince = 0;
+                _heldSince = Now();
+            settled = settled && Now() - _heldSince > 3.0;
+        }
         if (!settled) {
             for (size_t i = 0; i < _aovs.size(); ++i)
                 if (maps[i])

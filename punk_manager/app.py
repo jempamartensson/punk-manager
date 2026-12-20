@@ -164,6 +164,7 @@ class Window(QtWidgets.QMainWindow):
         self.cfg, self.shot, self.stage, self.layer = cfg, shot, stage, layer
         self.lighting_path, self.camera, self.frame = lighting_path, camera, frame
         self.width_, self.device = width, device
+        self.space = comp.working_space(cfg)
         self.state = comp.State()
         self.state_path = os.path.splitext(lighting_path)[0] + ".comp.json"
         self.groups, self.aov_names, self.aov_specs = [], {}, []
@@ -393,14 +394,14 @@ class Window(QtWidgets.QMainWindow):
             "version": 1, "kind": "comp", "stage": os.path.abspath(self.shot),
             "lightingLayer": os.path.abspath(self.lighting_path), "frame": int(self.frame),
             "camera": self.camera, "renderer": self.cfg.get("renderer") or "default",
-            "renderedAt": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "renderedAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "colorSpace": self.space,
             "passes": [dict(r.pdef, spp=r.msg["spp"], converged=bool(r.msg["converged"])) for r in shown],
             "comp": self.state.to_json(),
         }
         if self.matrix is not None and not np.array_equal(self.matrix, self.home):
             meta["cameraMatrix"] = [float(v) for v in self.matrix.reshape(16)]
         try:
-            comp.write_exr(path, rgb, alpha, meta)
+            comp.write_exr(path, rgb, alpha, meta, self.space)
         except (OSError, RuntimeError) as e:
             self.statusBar().showMessage("Not saved: %s" % e, 10000)
             return None
@@ -620,7 +621,7 @@ class Window(QtWidgets.QMainWindow):
         def view(i):
             if i < 3:
                 img = self._image(i, cache)
-                return None if img is None else comp.to_display(img, self.exposure)
+                return None if img is None else comp.to_display(img, self.exposure, self.space)
             a, b = self._image(2 if i == 3 else 0, cache), self._image(1, cache)
             if a is None or b is None:
                 return None

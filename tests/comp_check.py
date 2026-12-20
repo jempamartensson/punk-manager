@@ -249,6 +249,13 @@ try:
             err = float((np.abs(px[..., :3] - want) / np.maximum(want, 1e-3)).max())
             check(px.shape[2] == 4 and str(spec.format) == "half" and err < 1e-3,
                   "it is the linear comp, half float RGBA: max relative difference %.2g" % err)
+            chroma = spec.getattribute("chromaticities")
+            check(chroma and np.allclose(chroma, comp.CHROMATICITIES[win.space]), "its header says the colour space (%s)" % win.space)
+            # Rec.709's red, middle grey and white, written in ACEScg, on an sRGB display.
+            patch = np.array([[[0.6131, 0.0702, 0.0206], [0.18, 0.18, 0.18], [1, 1, 1]]], np.float32)
+            got = comp.to_display(patch, 0.0, "ACEScg")[0].astype(int)
+            check(np.abs(got - [[255, 0, 0], [118, 118, 118], [255, 255, 255]]).max() <= 2,
+                  "ACEScg red, grey and white display as they should: %s" % got.tolist())
             m = exrmeta.read(path)
             check([p["name"] for p in m["passes"]] == [r.name for r in win.live_runs()]
                   and m["comp"]["layers"], "it holds the passes and the comp settings")

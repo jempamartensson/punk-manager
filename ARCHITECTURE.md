@@ -416,7 +416,7 @@ building and are open to change.
 - **Splitting a light** (▸ on its row) asks the running servers for five images in place of one:
   diffuse (reflected and transmitted), specular, refraction, volume, seen directly. They add up to
   the light and have the same controls; they have no "To light". The old image stays up until the
-  parts arrive. A server holds 32 images, 4 of them its own, so each split costs 4 of the 28 left;
+  parts arrive. A server holds 32 images, 5 of them its own, so each split costs 4 of the 27 left;
   without room the app says so.
 - **Solo:** with any group soloed (itself or a part of it) only those groups show; inside a group
   with a soloed part, only that part.
@@ -425,6 +425,35 @@ building and are open to change.
   passes, comp settings and free camera; `punk-manager rebuild` makes the passes from it.
 - **Left of A3:** per-pass light settings, the film model and OCIO after the sum, denoised views,
   the "report" action, GPU comp maths.
+
+### 4.4 Display design: OCIO and the film model (2026-12-20): for Jens to agree before any code
+
+What the comp goes through on its way to the screen. The comp itself stays linear, and Save EXR
+keeps writing the linear comp.
+
+- **What there is.** Punk Ray renders in ACEScg by default. Its film model is two halves already:
+  the renderer records the exposure of a stock's three layers (`pbrt:sensor film`,
+  `pbrt:filmStock`), and `tools/filmsim` (Python, numpy) develops it: halation, sharpness and grain,
+  which need the whole image, and curves, dyes and printing, which are per pixel and which
+  `make_ocio.py` also writes as an OCIO config.
+- **OCIO for every look.** The app gets a view menu from an OCIO config: `$OCIO`, else `"ocio"` in
+  `punk_manager.json`, else Houdini's ACEScg config (`$HFS/packages/ocio/cg-config-*`). The film looks
+  are then just more views, from Punk Ray's own config; no film code is copied here.
+- **Library:** PyPI's `opencolorio` (2.6 reads Houdini 22's config; the system's 2.1 doesn't), as a new
+  dependency. Without it the window falls back to today's plain sRGB.
+- **Speed,** measured on random pixels, 8 threads: ACES 2.0 SDR 28 ms at 960x701 and 85 ms at 1080p,
+  ACES 1.0 12 and 35 ms, no tone mapping 2 and 4 ms. ACES 2.0 at 1080p is too slow on top of the
+  comp while a slider moves. Proposal: bake the chosen view into a 3D table when it is picked and
+  look up in that while something moves, then show the exact result when it stops. To be measured.
+- **Film needs a film render.** The layer exposures can't be worked out from an ACEScg image, so
+  choosing a film look switches the passes' servers to the film sensor and renders again. Light
+  groups should still add up, since they are made in the same film; to be checked first.
+- **Order:** light groups → passes over each other → exposure → film or ACES view → screen. Grain,
+  halation and sharpness only in a "develop" step for a still (it calls `tools/filmsim`), not live.
+- **Check:** the app's pixels against `ocioconvert`-style results from the same config within one
+  8-bit step, a grey ramp and primaries by eye, and the film view against `filmsim.py` with grain,
+  halation and sharpness off.
+- **Steps:** (1) OCIO views with the table, (2) film looks, (3) the develop step.
 
 ## 5. Open questions for Jens
 
@@ -594,12 +623,15 @@ PERFPLAN.)
 - **2026-12-20, A3, second part: splitting lights, saving an EXR** (4.3). `tests/comp_check.py` now has
   three independent groups (`--checks comp split save`).
   - **Fixed on the way, in `punk-serve`:** on a busy machine the first image of a new render could be
-    shown with tiles missing (black), because "unchanged between two looks 3 ms apart" isn't enough
-    when tiles come slowly. Four apps at once, 32 edits: 17 flickered by 42–73% in brightness; now none
-    (at most 0.8%). An image where a 128-pixel tile that was lit is all zero now waits for the first
-    finished sample and 60 ms without changes, 3 s at most. An edit that really turns a tile black
-    (a light off) therefore shows a little later. Others don't wait: 61–65 ms at rest on the test shot
-    (56–61 ms measured for A1). pbrt has no "image complete" message; one would be the real fix.
+    shown with parts missing (black): "unchanged between two looks 3 ms apart" isn't enough when
+    tiles come slowly, and pbrt sends by the clock, also in the middle of the first sample. Four
+    apps at once: 17 of 32 edits flickered by 42–73% in brightness. Comparing the image with the
+    one before it (tiles gone black, fewer prims) helped but never fully. What works: the server
+    also asks for `punkray:sampleCount`, as the last AOV, and shows a new render once every pixel
+    has a sample. It clears the old counts when a render starts, because the delegate leaves them
+    until new ones come. A first sample that takes over 3 s is shown as far as it is.
+    `tests/comp_flicker.py`: 184 edits, four apps at once, worst change 0.7% (noise). Edits at rest
+    take about 70 ms on the test shot (56–61 ms measured for A1).
   - A change of AOVs while a server was starting was lost (`session.py`); fixed.
   - **Fixed, in `punk-serve`:** an edit within 0.1 s of the last render's start, when that render was
     already done, was acknowledged with the image from before it (all of them while dragging the test
@@ -608,3 +640,13 @@ PERFPLAN.)
     clock starting again counts. `tests/serve_edits.py` compares the images; 4 of its 7 checks failed
     before, none now, CPU and GPU. Earlier "camera move, drag" times at rest (13 ms, 1 ms) can include
     such acknowledgements; measured again: 13 ms after a 0.2 s pause, 45–93 ms right after a render.
+
+- **2026-12-20, colours and edit confirmations.**
+  - **Colours were shown wrong:** both windows took Punk Ray's ACEScg for Rec.709, which looks too
+    dull. Checked with a dome of known colour: the numbers come back in the working space. They are
+    now converted, and saved EXRs carry their chromaticities. A tint picked in the comp is still used
+    as plain multipliers on the ACEScg numbers.
+  - **Two more ways `punk-serve` could confirm an edit with the old image, both fixed:** a timer (0.25 s
+    without a restart meant "nothing to do") ran out on a busy machine, and pixels arriving between
+    copying the image and reading the render's stats counted as copied. Six copies of
+    `tests/serve_edits.py` at once, 504 camera moves: none wrong (1 in 180 with only the timer fixed).
