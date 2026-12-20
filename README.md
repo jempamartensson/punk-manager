@@ -166,3 +166,7 @@ light groups in the comp) and its phases are in `ARCHITECTURE.md`.
 - Matte/holdout behaviour in renders (the pass type is stored, not used yet).
 - The rest of the After Effects-style app (GPU comp maths, catalog). See the UI prototype;
   `punk-manager app` is its first window.
+
+## License
+
+Apache-2.0 (see `LICENSE` and `NOTICE`), as Punk Ray.

@@ -1,0 +1,6 @@
+Punk-Manager
+Copyright 2026 Jens Mårtensson.
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+Punk-Manager uses OpenUSD, Qt for Python (PySide), NumPy, OpenImageIO and oneTBB
+from your own installs; none of them is included here. Each has its own license.
