@@ -948,3 +948,9 @@ PERFPLAN.)
   session now joins its server step by step and has no limit while the server runs; an external one still gets 30 s.
   - `tests/serve_slow_start.py`, with a fake server: hello after the limit, one server, longest poll 56 ms. The old
     code with a hello after 33 s: servers restarted without end, one poll of 30.1 s.
+
+- **2026-12-21, faster GPU edits on heavy scenes** (Punk Ray's patches 202-205, installed). Moore Lane on the GPU, 12 light groups, edit to
+  picture: move 2.3 -> 1.4 s, a drag's start 3.3 -> 0.3 s and end 3.3 -> 0.8 s, light edit 2.7 -> 2.0 s. `serve_drag`: 4 -> 12
+  new moves in 3 s. First picture 33 -> 15 s with nothing else on the GPU; 20 s was measured beside another session, and
+  the first starts of a new build take longer.
+  - All of this repository's tests pass on it, CPU and GPU.
