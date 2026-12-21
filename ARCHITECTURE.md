@@ -939,5 +939,5 @@ PERFPLAN.)
     (`pbrt:filmUvCut`, 0 = as before). The demo's red ball on 250D: hue -11 before, 15 after, 28 on ACES. Film renders
     with reds differ from older ones.
   - `comp.fix_empty` is no longer needed with this Punk Ray. It stays, for renders and builds from before.
-  - All of this repository's tests pass on it. `serve_respawn` on the GPU failed once in 4 runs with one pixel near 65504, and
-    1 of 96 finished pictures differed in 4 pixels by the last digit. None on the build before in about as many. Open.
+  - All of this repository's tests pass on it. On the GPU 2 of about 250 finished pictures weren't the same as the one before (once
+    a pixel near 65504 in `serve_respawn`, once 4 pixels by the last digit), 0 of about 246 on the build before: open, in `FIX.md`.
