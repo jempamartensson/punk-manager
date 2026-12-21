@@ -931,3 +931,13 @@ PERFPLAN.)
   new camera's aperture. Final renders still take `--camera` or the config's.
   - `tests/camera_menu.py`: same servers, and the same picture as a server started on that camera (0.00% apart).
   - Moore Lane, 21 cameras, CPU, 960 wide: first picture after 0.8-0.9 s, 8 spp after 2.9-3.5 s.
+
+- **2026-12-21, Punk Ray's fixes for `FIX.md` 2 to 6 are installed** (pbrt `ad3ea00`, delegate `b405d5b`).
+  - The GPU crash when a drag starts is gone, so Moore Lane no longer needs `--device cpu`: 60 moves at 960 wide, and the demo
+    shot's `serve_drag` on the GPU. A GPU move there is still slower than on the CPU; being looked at in Punk Ray.
+  - Saturated reds turned magenta on film, most on Kodak's stocks. The camera now has a UV filter at 410 nm
+    (`pbrt:filmUvCut`, 0 = as before). The demo's red ball on 250D: hue -11 before, 15 after, 28 on ACES. Film renders
+    with reds differ from older ones.
+  - `comp.fix_empty` is no longer needed with this Punk Ray. It stays, for renders and builds from before.
+  - All of this repository's tests pass on it. `serve_respawn` on the GPU failed once in 4 runs with one pixel near 65504, and
+    1 of 96 finished pictures differed in 4 pixels by the last digit. None on the build before in about as many. Open.
