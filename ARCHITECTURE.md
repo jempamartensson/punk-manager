@@ -941,3 +941,10 @@ PERFPLAN.)
   - `comp.fix_empty` is no longer needed with this Punk Ray. It stays, for renders and builds from before.
   - All of this repository's tests pass on it. On the GPU 2 of about 250 finished pictures weren't the same as the one before (once
     a pixel near 65504 in `serve_respawn`, once 4 pixels by the last digit), 0 of about 246 on the build before: open, in `FIX.md`.
+
+- **2026-12-21, a server that starts slowly is waited for.** `punk-serve` says hello after its first look at the stage. The
+  app gave that 30 s, in the window's own loop: a heavy scene with an 8k sky took longer, so the window stood still for 30 s and the
+  session then stopped a healthy server and started another, again and again (found in Punk Ray, on Moore Lane). A
+  session now joins its server step by step and has no limit while the server runs; an external one still gets 30 s.
+  - `tests/serve_slow_start.py`, with a fake server: hello after the limit, one server, longest poll 56 ms. The old
+    code with a hello after 33 s: servers restarted without end, one poll of 30.1 s.

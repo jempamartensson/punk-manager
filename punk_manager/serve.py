@@ -155,6 +155,9 @@ def command(cfg, shot_path, lighting_path, mask, camera, frame=None, width=None,
     return cmd
 
 
+HELLO_TIMEOUT = 30.0   # seconds, for a server that nobody can see is alive
+
+
 class Server:
     """A running punk-serve."""
 
@@ -167,7 +170,7 @@ class Server:
             if self.proc.poll() is not None:
                 raise RuntimeError("punk-serve ended (%d). Its log:\n%s" % (self.proc.returncode, self.log_tail()))
             try:
-                return Client(self.socket_path)
+                return Client(self.socket_path, max(1.0, deadline - time.time()), self.alive)
             except (FileNotFoundError, ConnectionRefusedError):
                 if time.time() > deadline:
                     raise RuntimeError("punk-serve didn't open %s in %.0f s" % (self.socket_path, timeout))
@@ -222,7 +225,11 @@ def start(cfg, shot_path, pass_name, mask, camera=None, frame=None, width=None, 
 class Client:
     """The app's end of a server's socket."""
 
-    def __init__(self, path):
+    def __init__(self, path, timeout=HELLO_TIMEOUT, alive=None):
+        """Waits for the server's hello, or with timeout 0 doesn't: poll() until `hello` is there.
+
+        A server only says it after its first look at the stage, which can take minutes (a heavy
+        scene, an 8k sky to convert). alive(): False once there is no server to wait for."""
         from . import shm
         self._shm_mod = shm
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -235,9 +242,9 @@ class Client:
         self.last_image = None  # the last image message
         self.status = None   # the last status message
         self.errors = []     # error messages, oldest first
-        deadline = time.time() + 30
-        while self.hello is None:
-            if time.time() > deadline or self.closed:
+        deadline = time.time() + timeout
+        while timeout and self.hello is None:
+            if time.time() > deadline or self.closed or (alive and not alive()):
                 raise RuntimeError("no hello from the render server at %s" % path)
             self.poll(0.1)
 

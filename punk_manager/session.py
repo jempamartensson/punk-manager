@@ -58,6 +58,8 @@ class Session:
         self._deaths = []
         self._next_start = 0.0
         self._died_at = None
+        self._joining = None      # a client whose server hasn't said hello yet
+        self._joined_at = 0.0
         self._events = []
         # What the app last asked for. None: never asked, the server's own.
         self._layer = None
@@ -91,10 +93,10 @@ class Session:
 
     def close(self):
         self.state = "stopped"
-        for c in (self.client, self._old):
+        for c in (self.client, self._old, self._joining):
             if c:
                 c.close()
-        self.client = self._old = None
+        self.client = self._old = self._joining = None
         if self.server:
             self.server.stop()
             self.server = None
@@ -159,6 +161,9 @@ class Session:
     def _died(self, why):
         now = time.time()
         self._died_at = now
+        if self._joining:
+            self._joining.close()
+            self._joining = None
         self._retire_client()
         log = ""
         if self.server:
@@ -284,13 +289,7 @@ class Session:
             if self.server and not self.server.alive():
                 self._died("the server ended while starting (%d)" % self.server.proc.returncode)
             else:
-                try:
-                    self._connected(serve.Client(self.external or self.server.socket_path))
-                except (FileNotFoundError, ConnectionRefusedError):
-                    if timeout:
-                        time.sleep(min(timeout, 0.01))
-                except RuntimeError as e:
-                    self._died(str(e))
+                self._join(timeout)
         elif self.state == "running":
             for msg in self.client.poll(timeout):
                 self._incoming(msg)
@@ -302,6 +301,32 @@ class Session:
             self.flush()
         events, self._events = self._events, []
         return events
+
+    def _join(self, timeout):
+        """One step of getting to a server that is starting; never waits longer than `timeout`.
+
+        A server of our own may take as long as it needs while it runs: a heavy scene's first
+        look can take minutes. Whether an external one is alive can't be seen, so that has a limit."""
+        if not self._joining:
+            try:
+                self._joining = serve.Client(self.external or self.server.socket_path, timeout=0)
+                self._joined_at = time.time()
+            except (FileNotFoundError, ConnectionRefusedError):
+                if timeout:
+                    time.sleep(min(timeout, 0.01))
+                return
+        client = self._joining
+        msgs = client.poll(timeout)
+        if client.hello:
+            self._joining = None
+            self._connected(client)
+            for msg in msgs:
+                if msg.get("type") != "hello":
+                    self._incoming(msg)
+        elif client.closed:
+            self._died("the render server ended while starting")
+        elif self.external and time.time() - self._joined_at > serve.HELLO_TIMEOUT:
+            self._died("no hello from the render server at %s" % self.external)
 
     def _incoming(self, msg):
         t = msg.get("type")
