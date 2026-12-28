@@ -397,14 +397,67 @@ class LightEditor(QtWidgets.QWidget):
         d.deleteLater()
 
 
+class CameraEditor(QtWidgets.QWidget):
+    """Depth of field of the camera the shot is seen through (4.11)."""
+
+    edit = QtCore.Signal(str, object)         # setting, value
+    dragging = QtCore.Signal(bool)
+
+    def __init__(self):
+        super().__init__()
+        self.values = {}
+        self.title = theme.label("Camera", "section")
+        self.dof = QtWidgets.QCheckBox()
+        self.dof.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.dof.toggled.connect(lambda v: self.edit.emit("dof", v))
+        self.focus = theme.HotNumber(0.001, 1e9, 0.01, 3, ratio=True)
+        self.focus.setToolTip("How far from the camera the picture is sharp, in scene units")
+        self.focus.valueChanged.connect(lambda v: self.edit.emit("focus", v))
+        self.focus.dragging.connect(self.dragging)
+        self.focus_head = theme.label("Focus distance")
+        grid = QtWidgets.QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(self.title, 0, 0, 1, 2)
+        grid.addWidget(theme.label("Depth of field"), 1, 0)
+        grid.addWidget(self.dof, 1, 1)
+        grid.addWidget(self.focus_head, 2, 0)
+        grid.addWidget(self.focus, 2, 1)
+
+    def refresh(self, win):
+        """Show the camera as it is on the window's stage."""
+        prim = win.stage.GetPrimAtPath(str(win.camera)) if win.camera else None
+        self.setVisible(bool(prim))
+        if not prim:
+            return
+        v = self.values = passes.camera_values(win.stage, str(win.camera), win.frame)
+        self.title.setText("Camera: " + prim.GetName())
+        self.dof.blockSignals(True)
+        self.dof.setChecked(v["dof"])
+        self.dof.blockSignals(False)
+        self.dof.setText("f/%.3g" % v["fstop"] if v["dof"] and v["fstop"] else "")
+        self.dof.setEnabled(not v["lens"])
+        self.dof.setToolTip("This camera has a lens file: its blur is the lens's own" if v["lens"] else
+                            "Blur what is out of focus. Off: everything is sharp")
+        keyed = "focus" in v["animated"]
+        self.focus_head.setText("Focus distance" + (" \u25c6" if keyed else ""))
+        self.focus_head.setToolTip("Animated: a change sets a key at frame %g" % win.frame if keyed else "")
+        self.focus.setEnabled(v["dof"])
+        if not self.focus.hasFocus():      # not under what is being typed
+            self.focus.blockSignals(True)
+            self.focus.setValue(v["focus"])
+            self.focus.blockSignals(False)
+
+
 class Properties(QtWidgets.QWidget):
-    """The comp settings of the selected row, which act through the row itself,
-    and the light's own settings."""
+    """The camera's settings, the comp settings of the selected row, which act
+    through the row itself, and the light's own settings."""
 
     def __init__(self):
         super().__init__()
         self.row = None
         self.setObjectName("plain")
+        self.camera = CameraEditor()
         self.light = LightEditor()
         self.light.hide()
         self.light_line = theme.line()
@@ -445,10 +498,15 @@ class Properties(QtWidgets.QWidget):
         self.about.setWordWrap(True)
         self.about.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.line = theme.line()
-        for w in (self.empty, self.comp, self.light_line, self.light, self.line, self.about_title, self.about):
+        for w in (self.camera, theme.line(), self.empty, self.comp, self.light_line, self.light, self.line, self.about_title, self.about):
             col.addWidget(w)
         col.addStretch(1)
         self.show_row(None)
+
+    def refresh(self, win):
+        """Show the camera and the light as they are on the window's stage."""
+        self.camera.refresh(win)
+        self.light.refresh(win)
 
     def show_row(self, row, title="", about=""):
         self.row = row
@@ -971,6 +1029,10 @@ class Window(QtWidgets.QMainWindow):
         self.props.light.edit.connect(self.edit_light)
         self.props.light.editing.connect(self._edit_steps)
         self.props.light.dragging.connect(self._drag_all)
+        self.props.camera.edit.connect(self.edit_camera)
+        self.props.camera.dragging.connect(self._edit_steps)
+        self.props.camera.dragging.connect(self._drag_all)
+        self.props.camera.refresh(self)
         view = QtWidgets.QScrollArea()
         view.setObjectName("plain")
         view.viewport().setObjectName("plain")
@@ -994,10 +1056,10 @@ class Window(QtWidgets.QMainWindow):
         m.addSeparator()
         add(m, "Quit", self.close)
         m = bar.addMenu("Edit")
-        self.undo_action = m.addAction("Undo light change")
+        self.undo_action = m.addAction("Undo light or camera change")
         self.undo_action.setShortcut(QtGui.QKeySequence.Undo)
         self.undo_action.triggered.connect(lambda *_: self.undo())
-        self.redo_action = m.addAction("Redo light change")
+        self.redo_action = m.addAction("Redo light or camera change")
         self.redo_action.setShortcut(QtGui.QKeySequence.Redo)
         self.redo_action.triggered.connect(lambda *_: self.undo(redo=True))
         self._undo_changed()
@@ -1208,7 +1270,7 @@ class Window(QtWidgets.QMainWindow):
         self.frame_spin.setValue(frame)
         self.frame_spin.blockSignals(False)
         self.ruler.set_frame(frame)
-        self.props.light.refresh(self)
+        self.props.refresh(self)
 
     def step_frame(self, n):
         """n frames on, inside the shot's range."""
@@ -1434,17 +1496,33 @@ class Window(QtWidgets.QMainWindow):
         self.read_lights()
         if [(g, tuple(p)) for g, p in self.groups] != before:
             self._fill_layers()
-        self.props.light.refresh(self)
+        self.props.refresh(self)
         self._layer_dirty = False
         self.sync_sessions()
 
     # -- changing a light (4.9) ------------------------------------------------
     def edit_light(self, path, name, value):
-        """Change a light's own setting. pump() sends it, the file follows."""
+        """Change a light's own setting."""
+        self._edit_layer(lambda: passes.set_light_value(self.stage, path, name, value, self.frame))
+
+    def edit_camera(self, name, value):
+        """Change the depth of field of the camera the shot is seen through (4.11)."""
+        path = str(self.camera)
+        if name == "focus":
+            self._edit_layer(lambda: passes.set_focus_distance(self.stage, path, value, self.frame))
+            return
+        focus = None
+        if value and not self.props.camera.values["focus"] and self.matrix is not None:
+            self._pivot()
+            focus = self.pivot_distance     # what is in the middle of the picture
+        self._edit_layer(lambda: passes.set_depth_of_field(self.stage, path, value, self.frame, focus or 5.0))
+
+    def _edit_layer(self, change):
+        """A change to the lighting layer. pump() sends it, the file follows."""
         if not self._editing:
             self._remember()
         try:
-            passes.set_light_value(self.stage, path, name, value, self.frame)
+            change()
         except Exception as e:     # USD's own errors too: the panel shows the stage again
             self.statusBar().showMessage("Not changed: %s" % e, 10000)
         self._layer_dirty = True
@@ -1545,7 +1623,7 @@ class Window(QtWidgets.QMainWindow):
         if self._layer_dirty:
             self._layer_dirty = False
             self.sync_sessions()
-            self.props.light.refresh(self)
+            self.props.refresh(self)
         self._send_frame()
         for r in self.runs:
             s = r.session
@@ -1864,6 +1942,7 @@ class Window(QtWidgets.QMainWindow):
             s.set_camera(matrix=None, path=path)
         self.camera_box.setCurrentIndex(self.camera_box.findData(path))
         self._mark_camera()
+        self.props.camera.refresh(self)
         self.state.camera = path
         self._save_timer.start(400)
 

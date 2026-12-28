@@ -300,6 +300,57 @@ def set_light_value(stage, path, name, value, frame=None):
         xf.SetResetXformStack(reset)
 
 
+# --- depth of field of the shot's cameras (ARCHITECTURE.md 4.11) ---------------
+
+FSTOP_KEPT = "punk:fStop"    # the lighting layer's own f-stop while depth of field is off
+FSTOP_NEW = 2.8              # for a camera that has none
+
+
+def camera_values(stage, path, frame=None):
+    """A camera's depth of field at the frame. "dof" is what is rendered: it takes
+    an f-stop and a focus distance. "lens": it has a lens file, whose blur can't be
+    turned off (there f-stop 0 is the lens wide open)."""
+    prim = stage.GetPrimAtPath(path)
+    cam = UsdGeom.Camera(prim)
+    t = Usd.TimeCode(frame) if frame is not None else Usd.TimeCode.Default()
+    fstop, focus = cam.GetFStopAttr().Get(t) or 0.0, cam.GetFocusDistanceAttr().Get(t) or 0.0
+    lens = prim.GetAttribute("pbrt:lensFile")
+    lens = bool(lens and lens.Get())
+    return {"fstop": fstop, "focus": focus, "lens": lens, "dof": lens or (fstop > 0 and focus > 0),
+            "animated": {"focus"} if cam.GetFocusDistanceAttr().GetNumTimeSamples() else set()}
+
+
+def set_focus_distance(stage, path, value, frame=None):
+    _author(UsdGeom.Camera(stage.GetPrimAtPath(path)).CreateFocusDistanceAttr(), float(value), frame)
+
+
+def set_depth_of_field(stage, path, on, frame=None, focus=None):
+    """Off: f-stop 0 on the edit target's layer, over the shot's. On: the f-stop there
+    was. A camera without one gets FSTOP_NEW, one without a focus distance gets focus."""
+    layer = stage.GetEditTarget().GetLayer()
+    fstop, kept = Sdf.Path(path).AppendProperty("fStop"), Sdf.Path(path).AppendProperty(FSTOP_KEPT)
+    now = camera_values(stage, path, frame)
+    if on == now["dof"]:
+        return
+    spec = layer.GetPrimAtPath(path)
+    if not on:
+        if layer.GetAttributeAtPath(fstop):
+            Sdf.CopySpec(layer, fstop, layer, kept)
+            spec.RemoveProperty(layer.GetAttributeAtPath(fstop))    # with any keys it has
+        UsdGeom.Camera(stage.GetPrimAtPath(path)).CreateFStopAttr().Set(0.0)
+        return
+    if not now["fstop"]:
+        if layer.GetAttributeAtPath(fstop):
+            spec.RemoveProperty(layer.GetAttributeAtPath(fstop))
+        if layer.GetAttributeAtPath(kept):
+            Sdf.CopySpec(layer, kept, layer, fstop)
+            spec.RemoveProperty(layer.GetAttributeAtPath(kept))
+        if not camera_values(stage, path, frame)["fstop"]:
+            _author(UsdGeom.Camera(stage.GetPrimAtPath(path)).CreateFStopAttr(), FSTOP_NEW, frame)
+    if not now["focus"] and focus:
+        set_focus_distance(stage, path, focus, frame)
+
+
 def remove_light_key(stage, path, time):
     attr = UsdLux.LightAPI(stage.GetPrimAtPath(path)).GetExposureAttr()
     attr.ClearAtTime(Usd.TimeCode(time))

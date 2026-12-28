@@ -683,6 +683,19 @@ scrub; Left and Right step (Shift: ten), Home and End go to the ends. Stepping a
 - **Not in it:** playback, a cache of rendered frames, the keys of lights on the ruler, remembering the frame per shot.
 - **Check:** `tests/frames.py`.
 
+### 4.11 Depth of field (2026-12-28; built)
+
+Properties shows the camera the shot is seen through, above the selected row: depth of field on or off, and the focus
+distance. Both are written to the lighting layer, per camera, so other renders with that layer have them too. Undo, saving
+and keys work as in 4.9.
+
+- **Off** is `fStop` 0 on the lighting layer. That changes only the blur; the brightness has its own `exposure:fStop`. An
+  f-stop the lighting layer already had, with its keys, waits in `punk:fStop` until depth of field is on again.
+- **On, for a camera that has none:** f/2.8, focused on what is in the middle of the picture.
+- **A camera with a lens file** (`pbrt:lensFile`) can't be turned off: there f-stop 0 is the lens wide open.
+- **Not in it:** the f-stop itself (it is shown), clicking in the picture to focus.
+- **Check:** `tests/camera_dof.py`.
+
 ## 5. Open questions for Jens
 
 1. Transport between app and servers: a local socket plus shared memory (proposed), or gRPC as
@@ -1010,3 +1023,6 @@ PERFPLAN.)
 - **2026-12-28, the frame ruler** (4.10). `tests/frames.py` passes on CPU and GPU: another frame is the picture a server started
   on it gives. A 48-frame scrub in about 2 s showed 20 frames (test shot, 320 wide, two passes). The other window tests pass on
   the CPU.
+
+- **2026-12-28, depth of field** (4.11). `tests/camera_dof.py` passes on CPU and GPU; the other window tests pass on the CPU.
+  On Moore Lane (GPU, 640 wide) the living room fireplace camera, f/8 focused at 0.53 m, is sharp with it off.
