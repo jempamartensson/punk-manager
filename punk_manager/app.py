@@ -28,7 +28,7 @@ try:
 except ImportError:  # an older USD build's Qt
     from PySide2 import QtCore, QtGui, QtWidgets
 
-from pxr import Usd, UsdGeom
+from pxr import Gf, Usd, UsdGeom
 
 from . import comp, config as cfgmod, denoise, develop, display, film as filmmod, passes, parts, session, theme
 from .view import Canvas, _rotation, _translation
@@ -56,20 +56,20 @@ class PassRun:
 
 
 class WipeCanvas(Canvas):
-    """The image with a wipe line, and a border while the view isn't the camera's."""
+    """The image with a wipe line, and a border while the view isn't the camera's or moves it."""
 
     wipe = None   # 0..1 across the image, or None
-    moved = False
+    border = None  # its colour
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if self.image is None or (self.wipe is None and not self.moved):
+        if self.image is None or (self.wipe is None and not self.border):
             return
         scale = min(self.width() / self.image.width(), self.height() / self.image.height())
         w, h = self.image.width() * scale, self.image.height() * scale
         p = QtGui.QPainter(self)
-        if self.moved:
-            pen = QtGui.QPen(QtGui.QColor(theme.MOVED), 3)
+        if self.border:
+            pen = QtGui.QPen(QtGui.QColor(self.border), 3)
             pen.setJoinStyle(QtCore.Qt.MiterJoin)
             p.setPen(pen)
             p.drawRect(QtCore.QRectF((self.width() - w) / 2 + 1.5, (self.height() - h) / 2 + 1.5, w - 3, h - 3))
@@ -659,7 +659,7 @@ class Window(QtWidgets.QMainWindow):
         bar.setSpacing(6)
         self.camera_box = theme.Combo()
         self.camera_box.setToolTip("The shot's cameras. An orange border: the view was moved away from the camera.\n"
-                                   "R goes back to it. Right-click to lock the view to it.")
+                                   "R goes back to it. Right-click to hold the view there.")
         self.camera_box.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
         self.camera_box.customContextMenuRequested.connect(
             lambda p: self.camera and self.camera_menu(str(self.camera)).popup(self.camera_box.mapToGlobal(p)))
@@ -674,6 +674,13 @@ class Window(QtWidgets.QMainWindow):
         self.camera_box.setCurrentIndex(self.camera_box.findData(str(self.camera or "")))
         self.camera_box.currentIndexChanged.connect(lambda i: self.set_shot_camera(self.camera_box.itemData(i)))
         bar.addWidget(self.camera_box)
+        self.unlocked = False       # not the button's own state: that changes before unlock_camera runs
+        self.padlock = theme.Glyph("lock")
+        self.padlock.toggled.connect(self.unlock_camera)
+        bar.addWidget(self.padlock)
+        self._camera_save = QtCore.QTimer(self)      # after the last turn of the wheel
+        self._camera_save.setSingleShot(True)
+        self._camera_save.timeout.connect(lambda: self.canvas._mode or self.save_camera())
         self.view_box = theme.Combo()
         self.view_box.addItems(VIEWS)
         self.view_box.setToolTip("Comp: light groups with the panel's changes. Unadjusted: without them.\n"
@@ -984,7 +991,7 @@ class Window(QtWidgets.QMainWindow):
         self.tree.setIndentation(14)
         self.tree.setFocusPolicy(Qt.NoFocus)
         self.tree.setToolTip("Click a pass or light to select its layer, double-click a camera to look through it,\n"
-                             "right-click it to lock the view to it")
+                             "right-click it to hold the view there")
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.tree.itemClicked.connect(self._tree_clicked)
@@ -1153,11 +1160,16 @@ class Window(QtWidgets.QMainWindow):
         self._mark_camera()
 
     def _mark_camera(self):
+        can = passes.camera_movable(self.stage, str(self.camera or ""))
+        self.padlock.setEnabled(can)
+        self.padlock.setToolTip("Open: moving the view moves the shot's camera, saved in the lighting layer (Ctrl+Z).\n"
+                                "Closed: the camera is safe, only the view moves." if can else
+                                "This camera is animated in several steps: it can't be moved here")
         for path, it in self.camera_items.items():
             here = path == str(self.camera)
             it.setForeground(0, QtGui.QColor(theme.HOT if here else theme.TEXT))
             it.setText(0, self.camera_box.itemText(self.camera_box.findData(path)) +
-                       (" (locked)" if here and self.state.lock_view else ""))
+                       (" (held)" if here and self.state.lock_view else ""))
 
     def _tree_clicked(self, item, *_):
         kind, name = item.data(0, QtCore.Qt.UserRole) or (None, None)
@@ -1184,10 +1196,15 @@ class Window(QtWidgets.QMainWindow):
         go = menu.addAction("Go to camera view")
         go.setEnabled(path != str(self.camera) or self.view_moved())
         go.triggered.connect(lambda *_: self.go_to_camera(path))
-        lock = menu.addAction("Lock view to camera")
+        lock = menu.addAction("Hold view at camera")
         lock.setCheckable(True)
         lock.setChecked(self.state.lock_view and path == str(self.camera))
         lock.triggered.connect(lambda on: self.lock_view(on, path))
+        move = menu.addAction("Move camera with the view")
+        move.setCheckable(True)
+        move.setChecked(self.unlocked and path == str(self.camera))
+        move.setEnabled(passes.camera_movable(self.stage, path))
+        move.triggered.connect(lambda on: self.unlock_camera(on, path))
         return menu
 
     def _row(self, key):
@@ -1295,6 +1312,7 @@ class Window(QtWidgets.QMainWindow):
         frame = float(frame)
         if frame == self.frame:
             return
+        self.save_camera()      # it belongs to the frame it was moved on
         # Seen through the camera prim, the view goes with it; moved away from it, it stays.
         follows = self.home is not None and not self.view_moved()
         self.frame = frame
@@ -1530,6 +1548,10 @@ class Window(QtWidgets.QMainWindow):
             self._layer_save.stop()
             self.layer.Save()
             self._stamp_seen = self._stamp()
+        if self.home is not None and self.camera:       # the camera may have been moved, or moved back
+            moved, self.home = self.view_moved(), self._camera_home()
+            if not moved:
+                self.matrix = self.home.copy()
         before = [(g, tuple(p)) for g, p in self.groups]
         self.read_lights()
         if [(g, tuple(p)) for g, p in self.groups] != before:
@@ -1617,6 +1639,7 @@ class Window(QtWidgets.QMainWindow):
         """The lighting layer before the last change to a light, or after it."""
         if self._editing:
             return
+        self.save_camera()
         here, there = (self._redo, self._undo) if redo else (self._undo, self._redo)
         now = self.layer.ExportToString()
         while here:
@@ -1684,8 +1707,9 @@ class Window(QtWidgets.QMainWindow):
             self._look_made()
         self._change_film()
         self._change_frame()
-        if self.canvas.moved != self.view_moved():
-            self.canvas.moved = self.view_moved()
+        border = theme.UNLOCKED if self.unlocked else theme.MOVED if self.view_moved() else None
+        if self.canvas.border != border:
+            self.canvas.border = border
             self.canvas.update()
         self._show_clean()
         if self.dirty:
@@ -1984,15 +2008,50 @@ class Window(QtWidgets.QMainWindow):
     def lock_view(self, on, path=None):
         """Keep the view at the camera: the mouse doesn't move it."""
         if on:
+            self.unlock_camera(False)
             self.go_to_camera(path or str(self.camera))
         self.state.lock_view = bool(on)
         self._mark_camera()
         self._save_timer.start(400)
 
+    def unlock_camera(self, on, path=None):
+        """The padlock. Open, moving the view moves the shot's camera. It opens at
+        the camera's own place, and closes when another camera is chosen."""
+        self.save_camera()
+        if on:
+            self.go_to_camera(path or str(self.camera))
+            if self.state.lock_view:
+                self.lock_view(False)
+        self.unlocked = bool(on)
+        self.padlock.blockSignals(True)
+        self.padlock.setChecked(bool(on))
+        self.padlock.blockSignals(False)
+        self.padlock.update()
+
+    def save_camera(self):
+        """With the padlock open: write where the view is to the lighting layer, as the camera's place."""
+        self._camera_save.stop()
+        if not self.unlocked or not self.view_moved():
+            return
+        self._remember()
+        try:
+            passes.set_camera_matrix(self.stage, str(self.camera), Gf.Matrix4d(*[float(v) for v in self.matrix.reshape(16)]),
+                                     self.frame)
+        except Exception as e:
+            self.statusBar().showMessage("Camera not moved: %s" % e, 10000)
+        self.home = self._camera_home()
+        self.matrix = self.home.copy()
+        self.sync_sessions()     # the layer first: the picture stays where it is
+        for s in self._sessions():
+            s.set_camera(matrix=None)
+        if not self._layer_save.isActive():
+            self._layer_save.start(400)
+
     def set_shot_camera(self, path):
         """Look through another of the shot's cameras, from where it stands."""
         if not path or path == str(self.camera):
             return
+        self.unlock_camera(False)
         self.camera = path
         self.home = self._camera_home()
         self.matrix = self.home.copy()
@@ -2010,6 +2069,7 @@ class Window(QtWidgets.QMainWindow):
         """Back to the camera prim's own transform."""
         if self.home is None:
             return
+        self.save_camera()
         self.matrix = self.home.copy()
         self.pivot_distance = None
         for s in self._sessions():
@@ -2019,7 +2079,7 @@ class Window(QtWidgets.QMainWindow):
         if self.matrix is None:
             return
         if self.state.lock_view:
-            self.statusBar().showMessage("The view is locked to the camera: right-click the camera to unlock it", 4000)
+            self.statusBar().showMessage("The view is held at the camera: right-click the camera to let it go", 4000)
             return
         if mode == "orbit":
             pivot = self._pivot()
@@ -2039,6 +2099,8 @@ class Window(QtWidgets.QMainWindow):
         m = [float(v) for v in self.matrix.reshape(16)]
         for s in self._sessions():
             s.set_camera(matrix=m)
+        if self.unlocked and not self.canvas._mode:
+            self._camera_save.start(400)
 
     def on_drag_changed(self, dragging):
         if self.matrix is None or (dragging and self.state.lock_view):
@@ -2047,6 +2109,8 @@ class Window(QtWidgets.QMainWindow):
             self._pivot()
         for s in self._sessions():
             s.set_drag(dragging)
+        if not dragging:
+            self.save_camera()
 
     def keyPressEvent(self, e):
         k = e.key()
@@ -2073,6 +2137,7 @@ class Window(QtWidgets.QMainWindow):
 
     def closeEvent(self, e):
         self.timer.stop()
+        self.save_camera()
         self.save_layer()
         self._exact.stop()
         self._maker.shutdown(wait=False)

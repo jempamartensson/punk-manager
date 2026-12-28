@@ -351,6 +351,54 @@ def set_depth_of_field(stage, path, on, frame=None, focus=None):
         set_focus_distance(stage, path, focus, frame)
 
 
+# --- moving a camera with the view (ARCHITECTURE.md 4.12) ----------------------
+
+def _single_matrix(xf):
+    ops = xf.GetOrderedXformOps()
+    return ops[0] if len(ops) == 1 and ops[0].GetOpType() == UsdGeom.XformOp.TypeTransform and \
+        not ops[0].IsInverseOp() else None
+
+
+def camera_movable(stage, path):
+    """Can set_camera_matrix write this camera? Not one animated in several steps."""
+    prim = stage.GetPrimAtPath(path) if path else None
+    xf = UsdGeom.Xformable(prim) if prim else None
+    return bool(xf) and bool(_common(prim) or _single_matrix(xf) or not xf.TransformMightBeTimeVarying())
+
+
+def set_camera_matrix(stage, path, world, frame=None):
+    """Put a camera where the matrix (to the world) says, on the edit target. The
+    form of its transform stays; an animated one gets a key at the frame."""
+    if not camera_movable(stage, path):
+        raise ValueError("%s has an animated transform of several steps" % path)
+    prim = stage.GetPrimAtPath(path)
+    xf, api = UsdGeom.Xformable(prim), _common(prim)
+    t = Usd.TimeCode(frame) if frame is not None else Usd.TimeCode.Default()
+    m = Gf.Matrix4d(world)
+    if not xf.GetResetXformStack():
+        m *= xf.ComputeParentToWorldTransform(t).GetInverse()
+    if not api:
+        op = _single_matrix(xf)
+        if op:
+            _author(op.GetAttr(), m if op.GetPrecision() == UsdGeom.XformOp.PrecisionDouble else Gf.Matrix4f(m), frame)
+        else:
+            reset = xf.GetResetXformStack()
+            xf.MakeMatrixXform().Set(m)
+            xf.SetResetXformStack(reset)
+        return
+    _, was, _, pivot, _ = api.GetXformVectors(t)
+    turn = _split(m)[1]
+    # The same rotation has many sets of angles: the nearest, so that keys don't spin round.
+    angles = [a + 360.0 * round((w - a) / 360.0) for a, w in zip(_degrees(turn), was)]
+    if Gf.IsClose(_rotation(was), turn, 1e-7):
+        angles = was
+    # x' = (x - pivot) * linear + pivot + translate
+    pivot = Gf.Vec3d(pivot)
+    place = m.ExtractTranslation() - pivot + m.TransformDir(pivot)
+    set_light_value(stage, path, "translate", tuple(place), frame)
+    set_light_value(stage, path, "rotate", tuple(angles), frame)
+
+
 def remove_light_key(stage, path, time):
     attr = UsdLux.LightAPI(stage.GetPrimAtPath(path)).GetExposureAttr()
     attr.ClearAtTime(Usd.TimeCode(time))

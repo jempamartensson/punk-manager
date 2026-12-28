@@ -700,11 +700,18 @@ and keys work as in 4.9.
 
 Moving around with the mouse moves the view, never the shot's camera. While the view is somewhere else the picture has an
 orange border (on the screen only, not in saved images). A right-click on a camera, in the Shot panel or on the menu under
-the picture, has **Go to camera view** and **Lock view to camera**. Locked, the mouse doesn't move the view; the view still
-follows an animated camera, and another camera can be chosen. The lock is kept with the comp settings (`lockView`).
+the picture, has **Go to camera view** and **Hold view at camera**. Held, the mouse doesn't move the view; the view still
+follows an animated camera, and another camera can be chosen. That is kept with the comp settings (`lockView`).
 
-- **Not in it:** moving the shot's camera itself by moving the view (Blender's "Lock Camera to View").
-- **Check:** `tests/camera_menu.py`.
+**The padlock** beside the camera's name is closed at first: the shot's camera is safe. Open (red, with a red border),
+moving the view moves the camera, and its new place is written to the lighting layer.
+
+- It opens at the camera's own place, never where a free view was, and closes when another camera is chosen. It isn't remembered.
+- One edit, and one undo, per drag; turns of the wheel within 0.4 s count as one. A move still waiting is written before
+  anything that depends on it: undo, another frame or camera, closing the padlock or the window.
+- The transform keeps its form as in 4.9. An animated camera gets a key at the frame. One animated in several steps can't
+  be moved, and its padlock doesn't open (Moore Lane's `MASTER_cameraExtended`).
+- **Check:** `tests/camera_menu.py`, `tests/camera_move.py`.
 
 ## 5. Open questions for Jens
 
@@ -1038,3 +1045,7 @@ PERFPLAN.)
   On Moore Lane (GPU, 640 wide) the living room fireplace camera, f/8 focused at 0.53 m, is sharp with it off.
 
 - **2026-12-28, the view and the camera** (4.12). `tests/camera_menu.py` passes on CPU and GPU, the other window tests on the CPU.
+
+- **2026-12-28, the padlock: moving a camera with the view** (4.12). `tests/camera_move.py` and the other window tests pass on the
+  CPU; not run on the GPU. **Found with it, open, in Punk Ray:** a light-group image that becomes entirely black keeps its old
+  content, so a light at intensity 0 or hidden stays lit in the comp until new servers start (F5).

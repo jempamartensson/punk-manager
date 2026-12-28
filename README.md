@@ -70,7 +70,9 @@ punk-manager app /tmp/pm/shot_010.usda        # --pass NAME to start with only t
 
 **Camera** goes to another of the shot's cameras without starting a server again, and is remembered per shot
 (`--camera` goes before that). An orange border shows that the view was moved away from the
-camera. R goes back to it; so does a right-click on the camera, which can also lock the view to it. `punk-manager render` doesn't use it: that takes
+camera. R goes back to it; so does a right-click on the camera, which can also hold the view there. The
+**padlock** beside the camera's name opens the camera itself: moving the view then moves it, saved in the lighting layer
+(Ctrl+Z takes it back). Check: `tests/camera_move.py`. `punk-manager render` doesn't use it: that takes
 `--camera`, or `"camera"` in `punk_manager.json`. Check: `tests/camera_menu.py`.
 
 Each pass that is on has its own render server. **Layers** has a row per pass (on, solo) and per light group: on, solo,

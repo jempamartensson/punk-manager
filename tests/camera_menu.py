@@ -3,7 +3,7 @@
 Goes to another camera, with another shape of picture, and back: the same servers go on, the
 picture is the one a server started on that camera gives, moving around and R start
 from the new camera, the choice is remembered, and film is on every camera. A border shows that
-the view was moved; a right-click on a camera goes back to it and locks the view to it.
+the view was moved; a right-click on a camera goes back to it and holds the view there.
 """
 import argparse
 import os
@@ -153,25 +153,25 @@ try:
     pictures()
     check(not border() and not win.view_moved(), "goes back to it")
     wheel()
-    right_click(SECOND, "Lock view to camera")
+    right_click(SECOND, "Hold view at camera")
     spin(lambda: False, 0.05)
-    check(win.state.lock_view and not win.view_moved(), "Lock view to camera goes back to it")
+    check(win.state.lock_view and not win.view_moved(), "Hold view at camera goes back to it")
     wheel()
     win.on_drag("orbit", 30, 0)
     pictures()
-    check(not win.view_moved() and not border(), "locked, the mouse doesn't move the view")
+    check(not win.view_moved() and not border(), "held, the mouse doesn't move the view")
     if a.shots:
         win.grab().save(os.path.join(a.shots, "camera_locked.png"))
-    right_click(FIRST, "Lock view to camera")
+    right_click(FIRST, "Hold view at camera")
     pictures()
-    check(win.state.lock_view and str(win.camera) == FIRST and "locked" in win.camera_items[FIRST].text(0) and
-          "locked" not in win.camera_items[SECOND].text(0), "locking to another camera goes to that one")
+    check(win.state.lock_view and str(win.camera) == FIRST and "held" in win.camera_items[FIRST].text(0) and
+          "held" not in win.camera_items[SECOND].text(0), "holding at another camera goes to that one")
     remembered = comp.State()
     remembered.load(win.state_path)
-    check(remembered.lock_view, "the lock is remembered")
-    right_click(FIRST, "Lock view to camera")
+    check(remembered.lock_view, "holding is remembered")
+    right_click(FIRST, "Hold view at camera")
     wheel()
-    check(win.view_moved() and not win.state.lock_view, "unlocked, the view moves again")
+    check(win.view_moved() and not win.state.lock_view, "let go, the view moves again")
     right_click(SECOND, "Go to camera view")
     pictures()
     saved = comp.State()

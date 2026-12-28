@@ -16,6 +16,7 @@ ACCENT, ACCENT_HOVER, HOT = "#2d8ceb", "#4aa0f5", "#3d8ff5"
 HOVER, PRESSED = "#303030", "#454545"
 FIELD, BORDER, SEPARATOR = "#171717", "#3a3a3a", "#343434"
 GREEN = "#3ca64c"
+UNLOCKED = "#e5484d"        # the padlock and the border while the view moves the camera
 MOVED = "#e8920d"           # the border while the view is not the camera's
 PASS_LABEL = "#a89677"      # sandstone, as EffectCraft's compositions
 LIGHT_LABELS = ("#677de0", "#b53838", "#4aa44c", "#e8920d", "#3da2a5", "#e4d84c", "#e5bcc9", "#a9a9ca",
@@ -243,7 +244,7 @@ class HotNumber(QtWidgets.QDoubleSpinBox):
 
 
 class Glyph(QtWidgets.QAbstractButton):
-    """A small drawn switch: "eye", "solo" or "twirl"."""
+    """A small drawn switch: "eye", "solo", "twirl" or "lock" (checked: open)."""
 
     def __init__(self, kind, tip="", checked=False):
         super().__init__()
@@ -264,6 +265,20 @@ class Glyph(QtWidgets.QAbstractButton):
             p.setBrush(ink)
             pts = [(6, 8), (14, 8), (10, 13)] if on else [(8, 6), (13, 10), (8, 14)]
             p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(*q) for q in pts]))
+            return
+        if self.kind == "lock":
+            ink = QtGui.QColor(UNLOCKED) if on else ink if self.isEnabled() else QtGui.QColor("#5a5a5a")
+            x = 4.0 if on else 0.0         # open: the shackle stands beside the body
+            shackle = QtGui.QPainterPath(QtCore.QPointF(7 + x, 9.5))
+            shackle.lineTo(7 + x, 6.5)
+            shackle.arcTo(QtCore.QRectF(7 + x, 3.5, 6, 6), 180, -180)
+            shackle.lineTo(13 + x, 7.5 if on else 9.5)
+            p.setPen(QtGui.QPen(ink, 1.6))
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.drawPath(shackle)
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(ink)
+            p.drawRoundedRect(QtCore.QRectF(4, 9.5, 11, 7.5), 1.5, 1.5)
             return
         p.setPen(QtGui.QPen(QtGui.QColor(BORDER), 1))
         p.setBrush(QtGui.QColor("#191919"))
