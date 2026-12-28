@@ -650,7 +650,7 @@ sizes and layout are used, in Qt; no code, icons or branding. `theme.py` has the
 - **Render** and **Properties** (right): state and timings; the selected layer's comp settings.
 - **Blue numbers** are dragged sideways (Shift faster, Ctrl finer) or clicked and typed.
 - **Steps:** (1) look and layout, built; (2) edit the selected light in Properties, built: 4.9;
-  (3) a frame ruler: stepping and scrubbing, not playback.
+  (3) a frame ruler, built: 4.10.
 
 ### 4.9 Changing a light in Properties (2026-12-28; built)
 
@@ -667,6 +667,21 @@ colour, temperature, size (by type), normalize, position, rotation. Every change
   one matrix on the lighting layer. An animated stack of several steps can't be changed here.
 - **Not in it:** handles in the picture, adding and removing lights, several lights at once.
 - **Check:** `tests/light_edit.py`.
+
+### 4.10 The frame ruler (2026-12-28; built)
+
+Step 3 of 4.8, under the picture: the shot's frames, the frame as a number, one back and one on. Drag the ruler to
+scrub; Left and Right step (Shift: ten), Home and End go to the ends. Stepping and scrubbing, not playback.
+
+- **The servers stay.** A running one takes a new frame; geometry, lights and camera follow. A server that is replaced
+  starts on it.
+- **One frame at a time:** the next is asked for when every pass has the last one, so a scrub shows what can be rendered
+  and piles nothing up. While scrubbing the passes render at reduced size.
+- **All passes change together.** Images of a new frame wait until every pass has one. Until then the old frame stays
+  whole, the comp settings work on it, and Save EXR refuses.
+- **The camera:** seen through the camera prim, the view goes with it. Moved away from it, it stays; R goes back.
+- **Not in it:** playback, a cache of rendered frames, the keys of lights on the ruler, remembering the frame per shot.
+- **Check:** `tests/frames.py`.
 
 ## 5. Open questions for Jens
 
@@ -991,3 +1006,7 @@ PERFPLAN.)
 
 - **2026-12-28, changing a light in Properties** (4.9). `tests/light_edit.py` passes on CPU and GPU: every setting changes the
   picture, and a new server gives the same one. The other window tests pass on the CPU.
+
+- **2026-12-28, the frame ruler** (4.10). `tests/frames.py` passes on CPU and GPU: another frame is the picture a server started
+  on it gives. A 48-frame scrub in about 2 s showed 20 frames (test shot, 320 wide, two passes). The other window tests pass on
+  the CPU.

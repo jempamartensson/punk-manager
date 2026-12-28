@@ -76,7 +76,8 @@ Each pass that is on has its own render server. **Layers** has a row per pass (o
 exposure in stops, tint. Drag a blue number sideways (Shift: faster, Ctrl: finer) or click it to type; the bar beside it
 is the same exposure. **Properties** shows the selected row,
 and for a light group the light itself: exposure, intensity, colour, temperature, size, position and rotation. Those are
-written to the lighting layer and rendered; Ctrl+Z takes them back. Check: `tests/light_edit.py`. These change the picture without a render; **To light** moves them onto the
+written to the lighting layer and rendered; Ctrl+Z takes them back. Check: `tests/light_edit.py`. The **ruler** under
+the picture goes to another frame: drag it, or use Left and Right (Shift: ten frames), Home and End. Check: `tests/frames.py`. These change the picture without a render; **To light** moves them onto the
 light and renders it. The arrow on a row splits a light into diffuse, specular, refraction, volume
 and what is seen directly, each with its own controls. **Save EXR** (Ctrl+S) writes the linear comp to
 `renders/live_comp/`, a new version each time. **View** switches between the comp, the comp without your changes, the

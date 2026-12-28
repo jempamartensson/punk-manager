@@ -13,6 +13,7 @@ picture at once, without a render; "To light" moves it onto the light.
   1 .. 5       what the view shows (comp, unadjusted, beauty, the two differences)
   Ctrl+S       save the comp as an EXR
   D            denoise the picture
+  Left, Right  one frame back or on (Shift: ten); Home, End: first, last
   Ctrl+Z       undo a change to a light (Ctrl+Shift+Z: redo)
   Ctrl+D       on film: develop a still (Esc: back to live)
 """
@@ -50,6 +51,7 @@ class PassRun:
         self.aov_specs = None    # what its server was asked for
         self.no_alpha = False    # it should lie over another pass but has no alpha
         self.film = None         # the film (its file) its server renders on
+        self.held = None         # (images, msg, no_alpha) of a new frame, until every pass has it
         self.next = None         # (images, msg, no_alpha) on a new film, until every pass has them
 
 
@@ -536,6 +538,8 @@ class Window(QtWidgets.QMainWindow):
         self.pass_rows = {}       # pass name: its row
         self.selected = None      # the key of the selected row
         # Changes to a light in Properties (4.9).
+        self._frame_wanted = False    # the frame changed: pump() asks the servers for it
+        self._frame_edits = {}        # pass: the first edit with the frame asked for
         self._layer_dirty = False     # the lighting layer changed: pump() sends it
         self._editing = False         # in a change of many steps, which is one undo
         self._undo, self._redo = [], []    # the lighting layer as text
@@ -674,6 +678,7 @@ class Window(QtWidgets.QMainWindow):
         col.setSpacing(0)
         col.addWidget(self.canvas, 1)
         col.addWidget(strip)
+        col.addWidget(self._build_frames())
         middle = QtWidgets.QWidget()
         both = QtWidgets.QVBoxLayout(middle)
         both.setContentsMargins(0, 0, 0, 0)
@@ -682,6 +687,41 @@ class Window(QtWidgets.QMainWindow):
         both.addWidget(theme.body(col), 1)
         self.setCentralWidget(middle)
         self._fill_looks()
+
+    def _build_frames(self):
+        """The strip with the shot's frames (4.10)."""
+        strip = QtWidgets.QWidget()
+        strip.setFixedHeight(36)
+        row = QtWidgets.QHBoxLayout(strip)
+        row.setContentsMargins(8, 0, 8, 6)
+        row.setSpacing(4)
+        now = float(self.frame) if self.frame is not None else 0.0
+        self.first, self.last = (self.stage.GetStartTimeCode(), self.stage.GetEndTimeCode()) \
+            if self.stage.HasAuthoredTimeCodeRange() else (now, now)
+        self.frame_spin = theme.HotNumber(-1e6, 1e6, 0.2, 0)
+        self.frame_spin.setFixedWidth(52)
+        self.frame_spin.setToolTip("The frame: drag it, or click to type. A frame outside the shot's range can be typed too.")
+        self.frame_spin.setValue(now)
+        self.frame_spin.valueChanged.connect(self.set_frame)
+        self.frame_spin.dragging.connect(self._drag_all)
+        self.ruler = theme.FrameRuler(self.first, self.last, now)
+        self.ruler.picked.connect(self.set_frame)
+        self.ruler.dragging.connect(self._drag_all)
+
+        def button(text, tip, go):
+            b = QtWidgets.QToolButton()
+            b.setObjectName("link")
+            b.setText(text)
+            b.setToolTip(tip)
+            b.setFocusPolicy(QtCore.Qt.NoFocus)
+            b.clicked.connect(lambda *_: go())
+            row.addWidget(b)
+        button("\u25c0", "One frame back (Left)", lambda: self.step_frame(-1))
+        row.addWidget(self.frame_spin)
+        button("\u25b6", "One frame on (Right)", lambda: self.step_frame(1))
+        row.addWidget(self.ruler, 1)
+        row.addWidget(theme.label("%g fps" % self.stage.GetTimeCodesPerSecond()))
+        return strip
 
     def _fill_looks(self):
         """The current display's views, the other displays with theirs, and film."""
@@ -836,8 +876,9 @@ class Window(QtWidgets.QMainWindow):
             print("Film: " + text, flush=True)
             self._use_look(self.displays.look, self._look_json(self.displays.look))
             self.statusBar().showMessage("Film: back to %s: %s" % (self.look.title, text), 15000)
-        elif all(r.next for r in live):
+        elif all(r.next for r in live) and not self._late():
             for r in live:
+                r.held = None
                 (r.images, r.msg, r.no_alpha), r.next = r.next, None
             self.shown_film, self.displays.look = self.film, self.look
             self.shown = {}
@@ -929,13 +970,15 @@ class Window(QtWidgets.QMainWindow):
         self.props = Properties()
         self.props.light.edit.connect(self.edit_light)
         self.props.light.editing.connect(self._edit_steps)
-        self.props.light.dragging.connect(self._drag_light)
+        self.props.light.dragging.connect(self._drag_all)
         view = QtWidgets.QScrollArea()
         view.setObjectName("plain")
         view.viewport().setObjectName("plain")
         view.setWidgetResizable(True)
         view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         view.setWidget(self.props)
+        for w in (scroll, view):
+            w.setFocusPolicy(Qt.NoFocus)      # the arrow keys are for the frames
         view.setMinimumWidth(255)
         self.props_dock = theme.dock(self, "Properties", "properties", column(view), Qt.RightDockWidgetArea)
         self.splitDockWidget(self.render_dock, self.props_dock, Qt.Vertical)
@@ -1146,9 +1189,79 @@ class Window(QtWidgets.QMainWindow):
         self.sync_sessions()
         self._layers_changed()
 
+    # -- frames (4.10) ---------------------------------------------------------
+    def set_frame(self, frame):
+        """Go to another frame. pump() asks the servers, one frame at a time."""
+        frame = float(frame)
+        if frame == self.frame:
+            return
+        # Seen through the camera prim, the view goes with it; moved away from it, it stays.
+        follows = self.home is not None and np.array_equal(self.matrix, self.home)
+        self.frame = frame
+        if self.home is not None:
+            self.home = self._camera_home()
+            if follows:
+                self.matrix = self.home.copy()
+                self.pivot_distance = None
+        self._frame_wanted = True
+        self.frame_spin.blockSignals(True)
+        self.frame_spin.setValue(frame)
+        self.frame_spin.blockSignals(False)
+        self.ruler.set_frame(frame)
+        self.props.light.refresh(self)
+
+    def step_frame(self, n):
+        """n frames on, inside the shot's range."""
+        if self.frame is not None and self.last > self.first:
+            self.set_frame(min(self.last, max(self.first, self.frame + n)))
+
+    def _behind(self, r, msg):
+        """Is this image of an earlier frame than the pass was asked for?"""
+        return bool(msg) and msg["editId"] < self._frame_edits.get(r.name, 0)
+
+    def _late(self):
+        """The live passes that still render an earlier frame. One whose servers
+        fail isn't waited for."""
+        return [r for r in self.live_runs() if r.session and r.session.state != "failed" and all(
+            self._behind(r, m) for m in (r.msg, r.held and r.held[1], r.next and r.next[1]) if m) and r.msg]
+
+    def _send_frame(self):
+        """The newest frame, once every pass has the last one: a scrub then shows
+        as many frames as can be rendered, and never piles them up."""
+        if not self._frame_wanted or self._late():
+            return
+        self._frame_wanted = False
+        for r in self.runs:
+            if r.session:
+                r.session.frame = self.frame
+                before = r.session.edit or 0
+                # With no server up, the next one starts on this frame.
+                self._frame_edits[r.name] = r.session.set_settings(frame=self.frame) or before + 1
+
+    def _change_frame(self):
+        """Every pass on the new frame at once: until then the old picture stays
+        whole, and the comp's settings go on working on it."""
+        live = self.live_runs()
+        if not any(r.held for r in live) or any(
+                self._behind(r, r.held[1] if r.held else r.msg) for r in live
+                if r.session and r.session.state != "failed"):
+            return
+        for r in live:
+            if r.held:
+                (r.images, r.msg, r.no_alpha), r.held = r.held, None
+        self.dirty = True
+
+    def _camera_home(self):
+        m = UsdGeom.Xformable(self.stage.GetPrimAtPath(str(self.camera))).ComputeLocalToWorldTransform(
+            Usd.TimeCode(self.frame) if self.frame is not None else Usd.TimeCode.Default())
+        return np.array([[m[i][j] for j in range(4)] for i in range(4)])
+
     def save_comp(self, path=None):
         """The comp as it is now, linear, with what is needed to make it again.
         A new version each time; returns the path, or None."""
+        if self._frame_wanted or any(self._behind(r, r.msg) for r in self.live_runs()):
+            self.statusBar().showMessage("Not saved: frame %g isn't rendered in every pass yet" % self.frame, 8000)
+            return None
         self.save_layer()
         shown = [r for r in self.runs if r.images and self.state.pass_shown(r.name)]
         if not shown:
@@ -1227,7 +1340,7 @@ class Window(QtWidgets.QMainWindow):
         elif self._develop_wanted and not self._developing and not self._cleaning:
             if not self.displays.look.film:
                 self._develop_wanted = False
-            elif self.film == self.shown_film and not self._making and not self.dirty and all(
+            elif self.film == self.shown_film and not self._making and not self.dirty and not self._frame_wanted and all(
                     r.msg and r.msg["converged"] and not r.session.pending and r.msg["editId"] >= r.session.edit
                     for r in self.live_runs()):
                 self._develop_wanted = False
@@ -1247,7 +1360,7 @@ class Window(QtWidgets.QMainWindow):
             if r not in live and r.session:
                 self._drop_notifier(r)
                 r.session.close()
-                r.session, r.images, r.msg, r.structure, r.next = None, None, None, None, None
+                r.session, r.images, r.msg, r.structure, r.next, r.held = None, None, None, None, None, None
         for i, r in enumerate(live):
             # Every pass but the one at the bottom lies over another: its
             # domes light it but the camera doesn't see them.
@@ -1343,7 +1456,8 @@ class Window(QtWidgets.QMainWindow):
             self._remember()
         self._editing = on
 
-    def _drag_light(self, on):
+    def _drag_all(self, on):
+        """Reduced size while something is dragged."""
         for s in self._sessions():
             s.set_drag(on)
 
@@ -1432,6 +1546,7 @@ class Window(QtWidgets.QMainWindow):
             self._layer_dirty = False
             self.sync_sessions()
             self.props.light.refresh(self)
+        self._send_frame()
         for r in self.runs:
             s = r.session
             if not s:
@@ -1452,6 +1567,7 @@ class Window(QtWidgets.QMainWindow):
         if self._making and self._making[2].done():
             self._look_made()
         self._change_film()
+        self._change_frame()
         self._show_clean()
         if self.dirty:
             self.recompute()
@@ -1491,6 +1607,9 @@ class Window(QtWidgets.QMainWindow):
                 "guides": {g: images[g][..., :3] for g in guides}}, r.session.last_image, no_alpha)
         if r.film != self.shown_film:
             r.next = got      # not with the look on screen: _change_film
+            return
+        if any(self._behind(o, o.msg) for o in self.live_runs()):
+            r.held = got      # not while others show another frame: _change_frame
             return
         r.images, r.msg, r.no_alpha = got
         self.dirty = True
@@ -1737,9 +1856,7 @@ class Window(QtWidgets.QMainWindow):
         if not path or path == str(self.camera):
             return
         self.camera = path
-        m = UsdGeom.Xformable(self.stage.GetPrimAtPath(path)).ComputeLocalToWorldTransform(
-            Usd.TimeCode(self.frame) if self.frame is not None else Usd.TimeCode.Default())
-        self.home = np.array([[m[i][j] for j in range(4)] for i in range(4)])
+        self.home = self._camera_home()
         self.matrix = self.home.copy()
         self.up = np.array([0, 0, 1.0] if UsdGeom.GetStageUpAxis(self.stage) == "Z" else [0, 1.0, 0])
         self.pivot_distance = None
@@ -1793,6 +1910,11 @@ class Window(QtWidgets.QMainWindow):
         k = e.key()
         if k == QtCore.Qt.Key_R:
             self.reset_camera()
+        elif k in (QtCore.Qt.Key_Left, QtCore.Qt.Key_Right):
+            n = 10 if e.modifiers() & QtCore.Qt.ShiftModifier else 1
+            self.step_frame(-n if k == QtCore.Qt.Key_Left else n)
+        elif k in (QtCore.Qt.Key_Home, QtCore.Qt.Key_End):
+            self.step_frame(-1e9 if k == QtCore.Qt.Key_Home else 1e9)
         elif k == QtCore.Qt.Key_Escape:
             self._develop_wanted = False
             self.dirty = True

@@ -357,6 +357,83 @@ class StopsRuler(QtWidgets.QWidget):
                 p.drawText(QtCore.QRectF(x - 20, 0, 40, h - 6), QtCore.Qt.AlignCenter, "%+d" % s if s else "0")
 
 
+class FrameRuler(QtWidgets.QWidget):
+    """The shot's frames and the one shown: click or drag to go to another."""
+
+    picked = QtCore.Signal(float)
+    dragging = QtCore.Signal(bool)
+
+    def __init__(self, first, last, frame):
+        super().__init__()
+        self.first, self.last, self.frame = float(first), float(max(first, last)), float(frame)
+        self._down = self._dragged = False
+        self.setMinimumWidth(120)
+        self.setFixedHeight(30)
+        self.setEnabled(self.last > self.first)
+        self.setToolTip("Drag to scrub. Left and Right: one frame, with Shift: ten, Home and End: first and last")
+
+    def set_frame(self, frame):
+        self.frame = float(frame)
+        self.update()
+
+    def _x(self, frame):
+        return 8 + (self.width() - 16) * (frame - self.first) / max(1e-9, self.last - self.first)
+
+    def frame_at(self, x):
+        f = self.first + (x - 8) / max(1, self.width() - 16) * (self.last - self.first)
+        return min(self.last, max(self.first, self.first + round(f - self.first)))
+
+    def mousePressEvent(self, e):
+        if e.button() == QtCore.Qt.LeftButton:
+            self._down, self._dragged = True, False
+            self.picked.emit(self.frame_at(_pos(e).x()))
+
+    def mouseMoveEvent(self, e):
+        if self._down:
+            f = self.frame_at(_pos(e).x())
+            if f != self.frame:
+                if not self._dragged:
+                    self._dragged = True
+                    self.dragging.emit(True)
+                self.picked.emit(f)
+
+    def mouseReleaseEvent(self, e):
+        if self._down and e.button() == QtCore.Qt.LeftButton:
+            self._down = False
+            if self._dragged:
+                self.dragging.emit(False)
+
+    def paintEvent(self, _e):
+        p = QtGui.QPainter(self)
+        w, h = self.width(), self.height()
+        p.fillRect(self.rect(), QtGui.QColor(WELL))
+        f = p.font()
+        f.setPointSizeF(max(6.0, f.pointSizeF() * 0.85))
+        p.setFont(f)
+        per = (w - 16) / max(1.0, self.last - self.first)      # pixels per frame
+        room = p.fontMetrics().horizontalAdvance("%d" % self.last) + 16
+        step = next((s * 10 ** k for k in range(9) for s in (1, 2, 5) if s * 10 ** k * per >= room), 10 ** 9)
+        small = next((s for s in (step // 10, step // 5, step // 2, step) if s >= 1 and s * per >= 4), step)
+        n = -int(-self.first // small) * small if small else 0
+        while self.last > self.first and n <= self.last:
+            x, big = self._x(n), n % step == 0
+            p.setPen(QtGui.QColor("#707070"))
+            p.drawLine(QtCore.QPointF(x, h - (9 if big else 5)), QtCore.QPointF(x, h))
+            if big:
+                p.setPen(QtGui.QColor(TEXT_DIM))
+                half = p.fontMetrics().horizontalAdvance("%d" % n) / 2.0 + 1
+                mid = min(w - half, max(half, x))      # whole, also at the ends
+                p.drawText(QtCore.QRectF(mid - 40, 1, 80, h - 11), QtCore.Qt.AlignCenter, "%d" % n)
+            n += small
+        x = self._x(min(self.last, max(self.first, self.frame)))
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(QtGui.QColor(ACCENT if self.isEnabled() else "#555555"))
+        p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(*q) for q in (
+            (x - 5, 0), (x + 5, 0), (x + 5, 7), (x, 12), (x - 5, 7))]))
+        p.drawRect(QtCore.QRectF(x - 0.75, 0, 1.5, h))
+
+
 class Swatch(QtWidgets.QWidget):
     """The label colour of a row."""
 
