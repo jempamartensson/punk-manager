@@ -649,8 +649,24 @@ sizes and layout are used, in Qt; no code, icons or branding. `theme.py` has the
   The bar is the exposure, from -6 to +6 stops. A pass can be soloed too; its servers and the others' stay live.
 - **Render** and **Properties** (right): state and timings; the selected layer's comp settings.
 - **Blue numbers** are dragged sideways (Shift faster, Ctrl finer) or clicked and typed.
-- **Steps:** (1) look and layout, built; (2) edit the selected light in Properties: intensity, colour, size, position;
+- **Steps:** (1) look and layout, built; (2) edit the selected light in Properties, built: 4.9;
   (3) a frame ruler: stepping and scrubbing, not playback.
+
+### 4.9 Changing a light in Properties (2026-12-28; built)
+
+Step 2 of 4.8. Select a light group; under its comp settings are those of the light itself: exposure, intensity,
+colour, temperature, size (by type), normalize, position, rotation. Every change is written to the lighting layer and rendered.
+
+- **While a number is dragged** the passes render at reduced size, as for the camera. Changes go out at most once per
+  16 ms and the file is written at most every 0.4 s, also on Save EXR and on closing.
+- **Undo** (Ctrl+Z, Ctrl+Shift+Z) goes over the lighting layer as text, 50 steps, one per drag. "To light" and a change
+  of the file by others clear it.
+- **Animated settings** (marked) get a key at the frame. The shot's other keys are first copied to the lighting layer: keys
+  there hide all of those below. The usdview panel's exposure keys had that fault too.
+- **Transforms:** translate/rotate/scale prims keep their form, a single matrix stays a matrix, any other stack becomes
+  one matrix on the lighting layer. An animated stack of several steps can't be changed here.
+- **Not in it:** handles in the picture, adding and removing lights, several lights at once.
+- **Check:** `tests/light_edit.py`.
 
 ## 5. Open questions for Jens
 
@@ -972,3 +988,6 @@ PERFPLAN.)
 - **2026-12-28, the window's look, step 1** (4.8). `theme.py`, `app.py`. `camera_menu`, `comp_check`, `comp_flicker`,
   `denoise_check` and `film_app` pass on the CPU. `denoise_check` renders 512 samples and can run out of time when
   other render tests run beside it.
+
+- **2026-12-28, changing a light in Properties** (4.9). `tests/light_edit.py` passes on CPU and GPU: every setting changes the
+  picture, and a new server gives the same one. The other window tests pass on the CPU.

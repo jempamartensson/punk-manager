@@ -13,6 +13,7 @@ picture at once, without a render; "To light" moves it onto the light.
   1 .. 5       what the view shows (comp, unadjusted, beauty, the two differences)
   Ctrl+S       save the comp as an EXR
   D            denoise the picture
+  Ctrl+Z       undo a change to a light (Ctrl+Shift+Z: redo)
   Ctrl+D       on film: develop a still (Esc: back to live)
 """
 import os
@@ -237,12 +238,174 @@ def tint_style(tint):
     return "background: rgb(%d,%d,%d); color: %s; border: 1px solid #555; border-radius: 2px; padding: 0px;" % (*c, ink)
 
 
+def _srgb(v, back=False):
+    """Linear to sRGB for a colour on screen, or back."""
+    if back:
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    return 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
+
+
+class LightEditor(QtWidgets.QWidget):
+    """The settings of a light itself (4.9). It shows what is on the stage and
+    asks the window for changes; every change is rendered."""
+
+    edit = QtCore.Signal(str, str, object)    # light, setting, value
+    editing = QtCore.Signal(bool)             # one change in many steps begins, ends
+    dragging = QtCore.Signal(bool)            # the same, while a number is dragged
+
+    LABELS = {"exposure": "Exposure", "intensity": "Intensity", "color": "Colour", "temperature": "Temperature",
+              "width": "Width", "height": "Height", "radius": "Radius", "length": "Length", "angle": "Angle",
+              "normalize": "", "translate": "Position", "rotate": "Rotation"}
+    TIPS = {"exposure": "The light's own exposure, in stops", "temperature": "Used when it is ticked, times the colour",
+            "translate": "X, Y, Z, inside the light's parent", "rotate": "Degrees about X, Y, Z, inside the light's parent",
+            "angle": "How wide the light is in the sky, in degrees: larger is softer"}
+
+    def __init__(self):
+        super().__init__()
+        self.path = None
+        self.values = {}
+        N = theme.HotNumber
+        self.numbers = {
+            "exposure": [N(-30, 30, suffix=" stops")], "intensity": [N(0, 1e9, decimals=3, ratio=True)],
+            "temperature": [N(1000, 10000, 20, 0, " K")], "angle": [N(0, 360, 0.05, 2, "\u00b0")],
+            "translate": [N(-1e9, 1e9, 0.01, 3) for _ in range(3)],
+            "rotate": [N(-36000, 36000, 0.5, 2) for _ in range(3)]}
+        for name in ("width", "height", "radius", "length"):
+            self.numbers[name] = [N(0, 1e9, decimals=3, ratio=True)]
+        self.color = QtWidgets.QToolButton()
+        self.color.setFixedSize(40, 18)
+        self.color.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.color.clicked.connect(self._pick)
+        self.checks = {"useTemperature": QtWidgets.QCheckBox(), "normalize": QtWidgets.QCheckBox("Normalize")}
+        self.checks["useTemperature"].setToolTip("Use the colour temperature")
+        self.checks["normalize"].setToolTip("Give the same light whatever its size")
+        self.grid = QtWidgets.QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setColumnStretch(1, 1)
+        self.title = theme.label("Light", "section")
+        self.which = theme.Combo()
+        self.which.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.which.setToolTip("The group has more than one light: the one to change")
+        self.which.currentIndexChanged.connect(lambda i: self._show(self.which.itemData(i)))
+        self.grid.addWidget(self.title, 0, 0, 1, 2)
+        self.grid.addWidget(self.which, 1, 0, 1, 2)
+        self.lines = {}
+        for i, (name, text) in enumerate(self.LABELS.items()):
+            holder = QtWidgets.QWidget()
+            row = QtWidgets.QHBoxLayout(holder)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+            if name == "temperature":
+                row.addWidget(self.checks["useTemperature"])
+            for w in self.numbers.get(name) or [self.color if name == "color" else self.checks[name]]:
+                row.addWidget(w, 1 if name in self.numbers else 0)
+            if name not in self.numbers:
+                row.addStretch(1)
+            holder.setToolTip(self.TIPS.get(name, ""))
+            head = theme.label(text)
+            self.grid.addWidget(head, i + 2, 0)
+            self.grid.addWidget(holder, i + 2, 1)
+            self.lines[name] = (head, holder)
+        for name, spins in self.numbers.items():
+            for s in spins:
+                s.valueChanged.connect(lambda _v, name=name: self._number(name))
+                s.dragging.connect(self.editing)
+                s.dragging.connect(self.dragging)
+        for name, box in self.checks.items():
+            box.setFocusPolicy(QtCore.Qt.NoFocus)
+            box.toggled.connect(lambda v, name=name: self.edit.emit(self.path, name, v))
+
+    def show_lights(self, paths):
+        """The lights of a group; the one shown stays when it is among them."""
+        keep = self.path if self.path in paths else (paths[0] if paths else None)
+        self.which.blockSignals(True)
+        self.which.clear()
+        for p in paths:
+            self.which.addItem(p.rsplit("/", 1)[-1], p)
+        self.which.setCurrentIndex(self.which.findData(keep))
+        self.which.blockSignals(False)
+        self.which.setVisible(len(paths) > 1)
+        self._show(keep)
+
+    def _show(self, path):
+        if path != self.path:
+            self.values = {}
+        self.path = path
+        self.setVisible(path is not None)
+        if path is not None:
+            self.refresh(self.window())
+
+    def refresh(self, win):
+        """Show the light as it is on the window's stage."""
+        if self.path is None or not isinstance(win, Window) or not win.stage.GetPrimAtPath(self.path):
+            return
+        v = self.values = passes.light_values(win.stage, self.path, win.frame, self.values.get("rotate"))
+        self.title.setText("Light: " + v["type"])
+        reach = win.light_reach(self.path) if "translate" in v else 5.0
+        for name, (head, holder) in self.lines.items():
+            shown = name in v and v[name] is not None
+            head.setVisible(shown)
+            holder.setVisible(shown)
+            holder.setEnabled(name not in v["fixed"])
+            keyed = name in v["animated"]
+            head.setText(self.LABELS[name] + (" \u25c6" if keyed else ""))
+            head.setToolTip("Animated in several steps: it can't be changed here" if name in v["fixed"] else
+                            "Animated: a change sets a key at frame %g" % win.frame if keyed else "")
+            if not shown or name not in self.numbers:
+                continue
+            for s, x in zip(self.numbers[name], v[name] if name in ("translate", "rotate") else (v[name],)):
+                if name == "translate":
+                    s.per_pixel = reach * 0.002
+                if not s.hasFocus():      # not under what is being typed
+                    s.blockSignals(True)
+                    s.setValue(x)
+                    s.blockSignals(False)
+        for name, box in self.checks.items():
+            box.blockSignals(True)
+            box.setChecked(bool(v.get(name)))
+            box.blockSignals(False)
+        self.numbers["temperature"][0].setEnabled(bool(v.get("useTemperature")))
+        c = v.get("color") or (1.0, 1.0, 1.0)
+        self.color.setStyleSheet(tint_style([_srgb(max(0.0, x) / max(1e-6, *c)) for x in c]))
+
+    def _number(self, name):
+        if name in ("translate", "rotate"):
+            # The others as they are on the stage: the numbers shown are rounded.
+            now, value = self.values[name], []
+            for s, x in zip(self.numbers[name], now):
+                value.append(s.value() if abs(s.value() - x) > 0.51 * 10.0 ** -s.decimals() else x)
+            value = tuple(value)
+        else:
+            value = self.numbers[name][0].value()
+        self.edit.emit(self.path, name, value)
+
+    def _pick(self, *_):
+        """The colour, live while the dialog is open. A colour over 1 keeps its strength."""
+        was, path = tuple(self.values["color"]), self.path
+        k = max(1.0, *was)
+        d = QtWidgets.QColorDialog(QtGui.QColor.fromRgbF(*[_srgb(max(0.0, v) / k) for v in was]), self)
+        d.setWindowTitle("Colour of " + path.rsplit("/", 1)[-1])
+        d.setOption(QtWidgets.QColorDialog.DontUseNativeDialog)
+        d.currentColorChanged.connect(lambda c: self.edit.emit(
+            path, "color", tuple(k * _srgb(v, True) for v in (c.redF(), c.greenF(), c.blueF()))))
+        self.editing.emit(True)
+        if not (d.exec() if hasattr(d, "exec") else d.exec_()):
+            self.edit.emit(path, "color", was)
+        self.editing.emit(False)
+        d.deleteLater()
+
+
 class Properties(QtWidgets.QWidget):
-    """The comp settings of the selected row. They act through the row itself."""
+    """The comp settings of the selected row, which act through the row itself,
+    and the light's own settings."""
 
     def __init__(self):
         super().__init__()
         self.row = None
+        self.setObjectName("plain")
+        self.light = LightEditor()
+        self.light.hide()
+        self.light_line = theme.line()
         col = QtWidgets.QVBoxLayout(self)
         col.setContentsMargins(12, 8, 12, 8)
         col.setSpacing(8)
@@ -273,13 +436,14 @@ class Properties(QtWidgets.QWidget):
         grid.addWidget(self.spin, 1, 1)
         grid.addWidget(theme.label("Tint"), 2, 0)
         grid.addWidget(self.tint, 2, 1)
-        grid.addWidget(self.to_light, 3, 0, 1, 2)
+        grid.addWidget(self.to_light, 3, 1)    # over both columns it would take the numbers' room
+        grid.setColumnMinimumWidth(0, 74)
         self.about_title = theme.label("", "section")
         self.about = theme.label()
         self.about.setWordWrap(True)
         self.about.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.line = theme.line()
-        for w in (self.empty, self.comp, self.line, self.about_title, self.about):
+        for w in (self.empty, self.comp, self.light_line, self.light, self.line, self.about_title, self.about):
             col.addWidget(w)
         col.addStretch(1)
         self.show_row(None)
@@ -293,6 +457,9 @@ class Properties(QtWidgets.QWidget):
         for w, text in ((self.about_title, title), (self.about, about)):
             w.setText(text)
             w.setVisible(row is not None)
+        lights = row.layer.lights if layer else []
+        self.light_line.setVisible(bool(lights))
+        self.light.show_lights(lights)
         self.sync()
 
     def sync(self):
@@ -368,6 +535,13 @@ class Window(QtWidgets.QMainWindow):
         self.rows = {}            # group, or (group, part): its row
         self.pass_rows = {}       # pass name: its row
         self.selected = None      # the key of the selected row
+        # Changes to a light in Properties (4.9).
+        self._layer_dirty = False     # the lighting layer changed: pump() sends it
+        self._editing = False         # in a change of many steps, which is one undo
+        self._undo, self._redo = [], []    # the lighting layer as text
+        self._layer_save = QtCore.QTimer(self)
+        self._layer_save.setSingleShot(True)
+        self._layer_save.timeout.connect(self.save_layer)
         self._build_viewer()
         self._build_docks()
         self._build_menus()
@@ -753,7 +927,17 @@ class Window(QtWidgets.QMainWindow):
         self.render_dock = theme.dock(self, "Render", "render", column(info), Qt.RightDockWidgetArea, restart)
 
         self.props = Properties()
-        self.props_dock = theme.dock(self, "Properties", "properties", column(self.props), Qt.RightDockWidgetArea)
+        self.props.light.edit.connect(self.edit_light)
+        self.props.light.editing.connect(self._edit_steps)
+        self.props.light.dragging.connect(self._drag_light)
+        view = QtWidgets.QScrollArea()
+        view.setObjectName("plain")
+        view.viewport().setObjectName("plain")
+        view.setWidgetResizable(True)
+        view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        view.setWidget(self.props)
+        view.setMinimumWidth(255)
+        self.props_dock = theme.dock(self, "Properties", "properties", column(view), Qt.RightDockWidgetArea)
         self.splitDockWidget(self.render_dock, self.props_dock, Qt.Vertical)
 
     def _build_menus(self):
@@ -766,6 +950,14 @@ class Window(QtWidgets.QMainWindow):
         add(m, "Develop still", self.develop_button.click)
         m.addSeparator()
         add(m, "Quit", self.close)
+        m = bar.addMenu("Edit")
+        self.undo_action = m.addAction("Undo light change")
+        self.undo_action.setShortcut(QtGui.QKeySequence.Undo)
+        self.undo_action.triggered.connect(lambda *_: self.undo())
+        self.redo_action = m.addAction("Redo light change")
+        self.redo_action.setShortcut(QtGui.QKeySequence.Redo)
+        self.redo_action.triggered.connect(lambda *_: self.undo(redo=True))
+        self._undo_changed()
         m = bar.addMenu("View")
         for i, name in enumerate(VIEWS):
             add(m, "%s\t%d" % (name, i + 1), lambda i=i: self.view_box.setCurrentIndex(i))
@@ -919,6 +1111,7 @@ class Window(QtWidgets.QMainWindow):
     # -- lights and sessions -------------------------------------------------
     def read_lights(self):
         self.groups = passes.light_groups(self.stage)
+        self.live_prims = passes.live_prims(self.stage)
         self.state.set_groups(self.groups)
         room = self.image_room()
         for l in self.state.layers.values():   # more lights than when they were split
@@ -956,6 +1149,7 @@ class Window(QtWidgets.QMainWindow):
     def save_comp(self, path=None):
         """The comp as it is now, linear, with what is needed to make it again.
         A new version each time; returns the path, or None."""
+        self.save_layer()
         shown = [r for r in self.runs if r.images and self.state.pass_shown(r.name)]
         if not shown:
             self.statusBar().showMessage("Nothing to save yet", 5000)
@@ -1058,7 +1252,8 @@ class Window(QtWidgets.QMainWindow):
             # Every pass but the one at the bottom lies over another: its
             # domes light it but the camera doesn't see them.
             hide = i < len(live) - 1
-            text = passes.live_layer_text(self.stage, self.layer, self.groups, hide, self.camera, self.film)
+            text = passes.live_layer_text(self.stage, self.layer, self.groups, hide, self.camera, self.film,
+                                          self.live_prims)
             structure = (tuple((g, tuple(p)) for g, p in self.groups), hide, self.film)
             if r.film != self.film:
                 r.film, r.next = self.film, None
@@ -1109,6 +1304,8 @@ class Window(QtWidgets.QMainWindow):
                 if os.path.getsize(self.lighting_path) == 0:
                     return   # a save in progress
                 self.layer.Reload()
+                self._layer_save.stop()    # what was on its way to the file is gone
+                self._forget()
             except Exception as e:   # a half-written file: the next change tries again
                 self.statusBar().showMessage("lighting layer: %s" % e, 5000)
                 return
@@ -1117,13 +1314,89 @@ class Window(QtWidgets.QMainWindow):
     def lights_edited(self, save=True):
         """After any change to the lighting layer: save, regroup, send."""
         if save:
+            self._layer_save.stop()
             self.layer.Save()
             self._stamp_seen = self._stamp()
         before = [(g, tuple(p)) for g, p in self.groups]
         self.read_lights()
         if [(g, tuple(p)) for g, p in self.groups] != before:
             self._fill_layers()
+        self.props.light.refresh(self)
+        self._layer_dirty = False
         self.sync_sessions()
+
+    # -- changing a light (4.9) ------------------------------------------------
+    def edit_light(self, path, name, value):
+        """Change a light's own setting. pump() sends it, the file follows."""
+        if not self._editing:
+            self._remember()
+        try:
+            passes.set_light_value(self.stage, path, name, value, self.frame)
+        except Exception as e:     # USD's own errors too: the panel shows the stage again
+            self.statusBar().showMessage("Not changed: %s" % e, 10000)
+        self._layer_dirty = True
+        if not self._layer_save.isActive():
+            self._layer_save.start(400)
+
+    def _edit_steps(self, on):
+        if on:
+            self._remember()
+        self._editing = on
+
+    def _drag_light(self, on):
+        for s in self._sessions():
+            s.set_drag(on)
+
+    def light_reach(self, path):
+        """How far the light is from the camera: a drag moves it in proportion."""
+        prim = self.stage.GetPrimAtPath(path)
+        t = Usd.TimeCode(self.frame) if self.frame is not None else Usd.TimeCode.Default()
+        at = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(t).ExtractTranslation()
+        eye = self.matrix[3, :3] if self.matrix is not None else np.zeros(3)
+        return max(1e-3, float(np.linalg.norm(np.array(at) - eye)))
+
+    def save_layer(self):
+        """Write light changes to the lighting layer's file, if any are waiting."""
+        if not self._layer_save.isActive() and not self.layer.dirty:
+            return
+        self._layer_save.stop()
+        stamp = self._stamp()
+        if stamp and stamp != self._stamp_seen:
+            self._watch_layer()    # someone else wrote it: theirs counts
+            return
+        try:
+            self.layer.Save()
+        except Exception as e:
+            self.statusBar().showMessage("Lighting layer not saved: %s" % e, 15000)
+        self._stamp_seen = self._stamp()
+
+    def _remember(self):
+        self._undo = self._undo[-49:] + [self.layer.ExportToString()]
+        self._redo = []
+        self._undo_changed()
+
+    def _forget(self):
+        self._undo, self._redo = [], []
+        self._undo_changed()
+
+    def _undo_changed(self):
+        self.undo_action.setEnabled(bool(self._undo))
+        self.redo_action.setEnabled(bool(self._redo))
+
+    def undo(self, redo=False):
+        """The lighting layer before the last change to a light, or after it."""
+        if self._editing:
+            return
+        here, there = (self._redo, self._undo) if redo else (self._undo, self._redo)
+        now = self.layer.ExportToString()
+        while here:
+            text = here.pop()
+            if text != now:      # else a change that changed nothing
+                there.append(now)
+                self.layer.ImportFromString(text)
+                self.lights_edited()
+                break
+        self._undo_changed()
 
     def to_light(self, group):
         """Move a group's comp exposure and tint onto its lights. The comp
@@ -1131,6 +1404,7 @@ class Window(QtWidgets.QMainWindow):
         l = self.state.layers.get(group)
         if not l or not l.lights:
             return
+        self._forget()     # undo would take it off the light and not put it back in the comp
         stops, tint = l.stops, tuple(l.tint)
         for path in l.lights:
             if stops:
@@ -1154,6 +1428,10 @@ class Window(QtWidgets.QMainWindow):
     # -- the loop ------------------------------------------------------------
     def pump(self, *_):
         self._watch_layer()
+        if self._layer_dirty:
+            self._layer_dirty = False
+            self.sync_sessions()
+            self.props.light.refresh(self)
         for r in self.runs:
             s = r.session
             if not s:
@@ -1531,6 +1809,7 @@ class Window(QtWidgets.QMainWindow):
 
     def closeEvent(self, e):
         self.timer.stop()
+        self.save_layer()
         self._exact.stop()
         self._maker.shutdown(wait=False)
         self._clean_next = None

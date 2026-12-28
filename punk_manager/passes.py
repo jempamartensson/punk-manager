@@ -4,9 +4,10 @@ Each pass is a UsdRender.Pass prim under /Render/PunkManager/Passes. Its
 renderVisibility collection holds the prims it renders, and customData keeps
 the Punk-Manager specifics (order, type) so the layer round-trips cleanly.
 """
+import math
 import os
 
-from pxr import Gf, Sdf, Usd, UsdLux, UsdRender
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, UsdRender
 
 from . import comp, parts
 
@@ -150,9 +151,153 @@ def set_light_exposure(stage, path, value, time=None, frame=None):
             raise ValueError("%s is animated: pass the current frame to key it" % path)
         time = frame
     if time is not None:
+        _keep_keys(attr)
         attr.Set(float(value), Usd.TimeCode(time))
     else:
         attr.Set(float(value))
+
+
+def _keep_keys(attr):
+    """Before a key is written: bring the attribute's keys to the edit target's
+    layer. Keys on a stronger layer hide all of those on the layers below."""
+    layer = attr.GetStage().GetEditTarget().GetLayer()
+    if not layer.GetNumTimeSamplesForPath(attr.GetPath()):
+        for t, v in [(t, attr.Get(t)) for t in attr.GetTimeSamples()]:
+            attr.Set(v, t)
+
+
+def _author(attr, value, frame):
+    """A plain value, or on an animated attribute a key at the frame."""
+    if attr.GetNumTimeSamples() == 0:
+        attr.Set(value)
+        return
+    if frame is None:
+        raise ValueError("%s is animated: pass the current frame to key it" % attr.GetPath())
+    _keep_keys(attr)
+    attr.Set(value, Usd.TimeCode(frame))
+
+
+# --- one light's settings, for the Properties panel (ARCHITECTURE.md 4.9) -----
+
+LIGHT_ATTRS = {"exposure": "inputs:exposure", "intensity": "inputs:intensity", "color": "inputs:color",
+               "temperature": "inputs:colorTemperature", "useTemperature": "inputs:enableColorTemperature",
+               "normalize": "inputs:normalize", "width": "inputs:width", "height": "inputs:height",
+               "radius": "inputs:radius", "length": "inputs:length", "angle": "inputs:angle"}
+
+
+def light_sizes(prim):
+    """The settings that make up the light's size."""
+    for schema, names in ((UsdLux.RectLight, ("width", "height")), (UsdLux.DiskLight, ("radius",)),
+                          (UsdLux.SphereLight, ("radius",)), (UsdLux.CylinderLight, ("radius", "length")),
+                          (UsdLux.DistantLight, ("angle",))):
+        if prim.IsA(schema):
+            return names
+    return ()
+
+
+def _rotation(degrees):
+    """The matrix of rotations about X, then Y, then Z."""
+    r = Gf.Rotation(Gf.Vec3d(1, 0, 0), degrees[0]) * Gf.Rotation(Gf.Vec3d(0, 1, 0), degrees[1]) * \
+        Gf.Rotation(Gf.Vec3d(0, 0, 1), degrees[2])
+    return Gf.Matrix4d().SetRotate(r)
+
+
+def _split(m):
+    """(stretch, rotation) of a matrix without its translation: m = stretch * rotation."""
+    m = Gf.Matrix4d(m).SetTranslateOnly(Gf.Vec3d(0))
+    r = m.RemoveScaleShear()
+    return m * r.GetTranspose(), r
+
+
+def _degrees(r):
+    return tuple(math.degrees(v) for v in (math.atan2(r[1][2], r[2][2]), math.asin(max(-1.0, min(1.0, -r[0][2]))),
+                                           math.atan2(r[0][1], r[0][0])))
+
+
+def _common(prim):
+    """XformCommonAPI when the prim has just translate, rotate (XYZ) and scale, else None."""
+    api = UsdGeom.XformCommonAPI(prim)
+    if not api or api.GetXformVectors(Usd.TimeCode.Default())[4] != UsdGeom.XformCommonAPI.RotationOrderXYZ:
+        return None
+    return api
+
+
+def light_values(stage, path, frame=None, rotate=None):
+    """A light's settings at the frame, by name; "sizes" names those of its size,
+    "animated" those with keys, "fixed" those that can't be changed here.
+    rotate: angles that are kept when they are the light's rotation too (a matrix
+    has more than one set of them, and a number being dragged shouldn't jump)."""
+    prim = stage.GetPrimAtPath(path)
+    t = Usd.TimeCode(frame) if frame is not None else Usd.TimeCode.Default()
+    sizes = light_sizes(prim)
+    out = {"type": str(prim.GetTypeName()), "sizes": sizes, "animated": set(), "fixed": set()}
+    for name, attr in LIGHT_ATTRS.items():
+        a = prim.GetAttribute(attr)
+        if (name in ("width", "height", "radius", "length", "angle") and name not in sizes) or not a:
+            continue
+        out[name] = a.Get(t)
+        if a.GetNumTimeSamples():
+            out["animated"].add(name)
+    xf = UsdGeom.Xformable(prim)
+    if not xf:
+        return out
+    has = {} if prim.IsA(UsdLux.DomeLight) or prim.IsA(UsdLux.DistantLight) else {"translate": None}
+    has["rotate"] = None
+    api, ops = _common(prim), xf.GetOrderedXformOps()
+    if api:
+        v = api.GetXformVectors(t)
+        has.update({k: tuple(v[i]) for i, k in enumerate(("translate", "rotate")) if k in has})
+        for op in ops:
+            kind = {UsdGeom.XformOp.TypeTranslate: "translate", UsdGeom.XformOp.TypeRotateXYZ: "rotate"}.get(op.GetOpType())
+            if kind in has and op.GetNumTimeSamples():
+                out["animated"].add(kind)
+    else:
+        m = xf.GetLocalTransformation(t)
+        r = _split(m)[1]
+        if rotate is None or not Gf.IsClose(_rotation(rotate), r, 1e-5):
+            rotate = _degrees(r)
+        has.update({k: v for k, v in (("translate", tuple(m.ExtractTranslation())), ("rotate", tuple(rotate))) if k in has})
+        if xf.TransformMightBeTimeVarying():
+            # A single matrix can get a key; a stack of animated steps can't be written as one.
+            single = len(ops) == 1 and ops[0].GetOpType() == UsdGeom.XformOp.TypeTransform
+            out["animated" if single else "fixed"].update(has)
+    out.update(has)
+    return out
+
+
+def set_light_value(stage, path, name, value, frame=None):
+    """Change one of light_values' settings on the edit target. An animated one
+    gets a key at the frame."""
+    prim = stage.GetPrimAtPath(path)
+    if name in LIGHT_ATTRS:
+        attr = prim.GetAttribute(LIGHT_ATTRS[name])
+        if name == "color":
+            value = Gf.Vec3f(*value)
+        _author(attr, value, frame)
+        return
+    xf, api = UsdGeom.Xformable(prim), _common(prim)
+    if api:
+        flag = api.OpTranslate if name == "translate" else api.OpRotate
+        ops = api.CreateXformOps(flag)
+        op = ops[0] if name == "translate" else ops[2]
+        _author(op.GetAttr(), (Gf.Vec3d if op.GetPrecision() == UsdGeom.XformOp.PrecisionDouble else
+                               Gf.Vec3h if op.GetPrecision() == UsdGeom.XformOp.PrecisionHalf else Gf.Vec3f)(*value), frame)
+        return
+    t = Usd.TimeCode(frame) if frame is not None else Usd.TimeCode.Default()
+    ops, m = xf.GetOrderedXformOps(), xf.GetLocalTransformation(t)
+    if name == "rotate":
+        m = (_split(m)[0] * _rotation(value)).SetTranslateOnly(m.ExtractTranslation())
+    else:
+        m = Gf.Matrix4d(m).SetTranslateOnly(Gf.Vec3d(*value))
+    if len(ops) == 1 and ops[0].GetOpType() == UsdGeom.XformOp.TypeTransform and not ops[0].IsInverseOp():
+        double = ops[0].GetPrecision() == UsdGeom.XformOp.PrecisionDouble
+        _author(ops[0].GetAttr(), m if double else Gf.Matrix4f(m), frame)
+    elif xf.TransformMightBeTimeVarying():
+        raise ValueError("%s has an animated transform of several steps" % path)
+    else:
+        reset = xf.GetResetXformStack()
+        xf.MakeMatrixXform().Set(m)
+        xf.SetResetXformStack(reset)
 
 
 def remove_light_key(stage, path, time):
@@ -212,13 +357,21 @@ def group_aovs(groups, images):
     return specs, names
 
 
-def live_layer_text(stage, layer, groups, hide_domes=False, camera=None, film=None):
+def live_prims(stage):
+    """What live_layer_text looks for on the stage: (domes, cameras)."""
+    return ([str(p.GetPath()) for p in stage.Traverse() if p.IsA(UsdLux.DomeLight)],
+            [str(p) for p in parts.camera_paths(stage)])
+
+
+def live_layer_text(stage, layer, groups, hide_domes=False, camera=None, film=None, prims=None):
     """The lighting layer as a live pass's server gets it: the file's content
     plus each light's group, and, for a pass that lies over another, domes
     the camera doesn't see (so the pass has an alpha; Punk Ray patch 196).
     film: the stock file the cameras record on (4.5); without one, a camera that
     the shot has on film gets the normal sensor. All cameras: a running server
-    can go to another one, but not change its sensor. camera None: none of it."""
+    can go to another one, but not change its sensor. camera None: none of it.
+    prims: live_prims(stage) from before, to save looking through a big stage."""
+    domes, cameras = prims or live_prims(stage)
     tmp = Sdf.Layer.CreateAnonymous(".usda")
     tmp.TransferContent(layer)
     for group, paths in groups:
@@ -228,13 +381,12 @@ def live_layer_text(stage, layer, groups, hide_domes=False, camera=None, film=No
                 spec, GROUP_ATTRS[0], Sdf.ValueTypeNames.String)
             a.default = group
     if hide_domes:
-        for prim in stage.Traverse():
-            if prim.IsA(UsdLux.DomeLight):
-                spec = Sdf.CreatePrimInLayer(tmp, prim.GetPath())
-                a = spec.attributes.get("visibleInPrimaryRay") or Sdf.AttributeSpec(
-                    spec, "visibleInPrimaryRay", Sdf.ValueTypeNames.Bool)
-                a.default = False
-    for cam in sorted({str(camera)} | {str(p) for p in parts.camera_paths(stage)}) if camera else ():
+        for path in domes:
+            spec = Sdf.CreatePrimInLayer(tmp, path)
+            a = spec.attributes.get("visibleInPrimaryRay") or Sdf.AttributeSpec(
+                spec, "visibleInPrimaryRay", Sdf.ValueTypeNames.Bool)
+            a.default = False
+    for cam in sorted({str(camera)} | set(cameras)) if camera else ():
         sensor = {"pbrt:sensor": "film", "pbrt:filmStock": film} if film else \
             {"pbrt:sensor": "cie1931"} if camera_film(stage, cam) is not None else {}
         for name, value in sensor.items():

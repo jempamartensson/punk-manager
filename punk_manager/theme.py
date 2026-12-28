@@ -60,6 +60,8 @@ QToolButton#link:hover { color: %(ACCENT_HOVER)s; }
 QToolButton#link:disabled { color: #555555; }
 QToolButton::menu-indicator { image: none; }
 QToolButton::menu-button { border: none; width: 14px; }
+QScrollArea#plain, QWidget#plain { background: transparent; border: none; }
+QCheckBox { color: %(TEXT)s; spacing: 6px; }
 QTreeWidget { background: %(PANEL)s; alternate-background-color: %(ROW_ALT)s; color: %(TEXT)s; border: none; }
 QTreeWidget::item { height: 22px; }
 QTreeWidget::item:selected { background: %(ROW_SELECTED)s; color: %(TEXT_ACTIVE)s; }
@@ -167,7 +169,9 @@ class Combo(QtWidgets.QComboBox):
 class HotNumber(QtWidgets.QDoubleSpinBox):
     """A blue number: drag it sideways to change it (Shift: faster, Ctrl: finer), click it to type."""
 
-    def __init__(self, low=-10.0, high=10.0, per_pixel=0.02, decimals=2, suffix=""):
+    dragging = QtCore.Signal(bool)
+
+    def __init__(self, low=-10.0, high=10.0, per_pixel=0.02, decimals=2, suffix="", ratio=False):
         super().__init__()
         self.setObjectName("hot")
         self.setRange(low, high)
@@ -177,7 +181,9 @@ class HotNumber(QtWidgets.QDoubleSpinBox):
         self.setFrame(False)
         self.setKeyboardTracking(False)    # typed numbers count when they are finished
         self.setFocusPolicy(QtCore.Qt.ClickFocus)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
         self.per_pixel = per_pixel
+        self.ratio = ratio      # a drag multiplies: twice as much every 100 pixels
         self._from = None       # (x, value) where the mouse went down
         self._dragged = False
         edit = self.lineEdit()
@@ -189,6 +195,13 @@ class HotNumber(QtWidgets.QDoubleSpinBox):
         edit.setFont(f)
         self.editingFinished.connect(self.clearFocus)    # the window's keys work again
 
+    def sizeHint(self):
+        # Qt's own has room for the largest number, however unlikely that is.
+        return QtCore.QSize(self.fontMetrics().horizontalAdvance("-000.000" + self.suffix()) + 6, super().sizeHint().height())
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(40, super().minimumSizeHint().height())
+
     def eventFilter(self, obj, e):
         t = e.type()
         if self.hasFocus() or obj is not self.lineEdit():
@@ -199,14 +212,19 @@ class HotNumber(QtWidgets.QDoubleSpinBox):
         if t == QtCore.QEvent.MouseMove and self._from:
             dx = _pos(e).x() - self._from[0]
             if self._dragged or abs(dx) >= 3:
-                self._dragged = True
+                if not self._dragged:
+                    self._dragged = True
+                    self.dragging.emit(True)
                 k = 10.0 if e.modifiers() & QtCore.Qt.ShiftModifier else 1.0
                 k *= 0.1 if e.modifiers() & QtCore.Qt.ControlModifier else 1.0
-                self.setValue(self._from[1] + dx * self.per_pixel * k)
+                v = self._from[1]
+                self.setValue(v * 2.0 ** (dx * k / 100.0) if self.ratio and v > 0 else v + dx * self.per_pixel * k)
             return True
         if t == QtCore.QEvent.MouseButtonRelease and self._from:
             self._from = None
-            if not self._dragged:
+            if self._dragged:
+                self.dragging.emit(False)
+            else:
                 self.setFocus(QtCore.Qt.MouseFocusReason)
                 self.selectAll()
             return True
