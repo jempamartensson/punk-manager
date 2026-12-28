@@ -1047,5 +1047,5 @@ PERFPLAN.)
 - **2026-12-28, the view and the camera** (4.12). `tests/camera_menu.py` passes on CPU and GPU, the other window tests on the CPU.
 
 - **2026-12-28, the padlock: moving a camera with the view** (4.12). `tests/camera_move.py` and the other window tests pass on the
-  CPU; not run on the GPU. **Found with it, open, in Punk Ray:** a light-group image that becomes entirely black keeps its old
-  content, so a light at intensity 0 or hidden stays lit in the comp until new servers start (F5).
+  CPU and GPU. **Found with it, fixed in Punk Ray the same day:** a light-group image that became entirely black kept its old
+  content, so a light at intensity 0 or hidden stayed lit in the comp. `tests/light_edit.py` checks it.

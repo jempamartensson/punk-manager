@@ -201,6 +201,15 @@ def window_checks():
     win.undo(redo=True)
     check(layer.ExportToString() == texts[1], "redo")
 
+    # A light's image that becomes all black must arrive too (Punk Ray once kept the old one).
+    picture()
+    win.edit_light(KEY, "intensity", 0.0)
+    off = picture()
+    dark = max(float(r.images["groups"]["Key"].max()) for r in win.live_runs())
+    beauty = np.array(comp.over(win._stack(2))[0])
+    check(dark == 0.0 and apart(off, beauty) < 1e-3, "a light at intensity 0 is gone from the comp (brightest pixel %g)" % dark)
+    win.undo()
+
     # someone else writes the file
     other = Sdf.Layer.OpenAsAnonymous(lp)
     spin(lambda: not win._layer_save.isActive(), 3)
