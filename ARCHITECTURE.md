@@ -638,6 +638,20 @@ tests). Alpha isn't filtered.
   without them.
 - The GPU is always first, also while servers render on it. The CPU only when there is no GPU or it fails.
 
+### 4.8 The window's look (2026-12-28; step 1 agreed and built)
+
+Jens: copy how EffectCraft looks (an open-source After Effects-style app, MIT or Apache-2.0). Its colours,
+sizes and layout are used, in Qt; no code, icons or branding. `theme.py` has the colours and the small widgets.
+
+- **Shot** (left): passes, cameras and lights. Double-click a camera to look through it.
+- **Comp** (middle): the picture, with camera, view, wipe, exposure, colour and denoise under it.
+- **Layers** (bottom): passes, front first, then light groups and their parts: on, solo, exposure, tint, To light.
+  The bar is the exposure, from -6 to +6 stops. A pass can be soloed too; its servers and the others' stay live.
+- **Render** and **Properties** (right): state and timings; the selected layer's comp settings.
+- **Blue numbers** are dragged sideways (Shift faster, Ctrl finer) or clicked and typed.
+- **Steps:** (1) look and layout, built; (2) edit the selected light in Properties: intensity, colour, size, position;
+  (3) a frame ruler: stepping and scrubbing, not playback.
+
 ## 5. Open questions for Jens
 
 1. Transport between app and servers: a local socket plus shared memory (proposed), or gRPC as
@@ -954,3 +968,7 @@ PERFPLAN.)
   new moves in 3 s. First picture 33 -> 15 s with nothing else on the GPU; 20 s was measured beside another session, and
   the first starts of a new build take longer.
   - All of this repository's tests pass on it, CPU and GPU.
+
+- **2026-12-28, the window's look, step 1** (4.8). `theme.py`, `app.py`. `camera_menu`, `comp_check`, `comp_flicker`,
+  `denoise_check` and `film_app` pass on the CPU. `denoise_check` renders 512 samples and can run out of time when
+  other render tests run beside it.

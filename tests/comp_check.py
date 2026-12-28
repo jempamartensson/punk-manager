@@ -182,13 +182,12 @@ try:
 
         # 3. passes in and out
         if len(win.runs) > 1:
-            item = win.pass_list.item(0)
-            item.setCheckState(app.QtCore.Qt.Unchecked)
+            win.pass_rows[win.runs[0].name].on.setChecked(False)
             spin(0.5)
             check(win.runs[0].session is None, "unticking %s stops its server" % win.runs[0].name)
             check(spin(until=converged), "the passes left converge again")
             shot("6_without_front")
-            item.setCheckState(app.QtCore.Qt.Checked)
+            win.pass_rows[win.runs[0].name].on.setChecked(True)
             check(spin(until=converged), "ticking it again brings it back")
             back = image(2)
             bd = np.abs(blocks(back) - blocks(after))

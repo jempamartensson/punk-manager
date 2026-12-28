@@ -72,8 +72,9 @@ punk-manager app /tmp/pm/shot_010.usda        # --pass NAME to start with only t
 (`--camera` goes before that). R goes back to it after moving around. `punk-manager render` doesn't use it: that takes
 `--camera`, or `"camera"` in `punk_manager.json`. Check: `tests/camera_menu.py`.
 
-Each ticked pass has its own render server. **Lights (comp)** has a row per light group: on, solo,
-exposure in stops, tint. These change the picture without a render; **To light** moves them onto the
+Each pass that is on has its own render server. **Layers** has a row per pass (on, solo) and per light group: on, solo,
+exposure in stops, tint. Drag a blue number sideways (Shift: faster, Ctrl: finer) or click it to type; the bar beside it
+is the same exposure. **Properties** shows the selected row. These change the picture without a render; **To light** moves them onto the
 light and renders it. The arrow on a row splits a light into diffuse, specular, refraction, volume
 and what is seen directly, each with its own controls. **Save EXR** (Ctrl+S) writes the linear comp to
 `renders/live_comp/`, a new version each time. **View** switches between the comp, the comp without your changes, the
@@ -85,7 +86,7 @@ Laying passes over each other needs Punk Ray patch 196 or later (a dome the came
 an older one the front pass covers the rest and the status line says so. Checks: `tests/comp_check.py SHOT`, and
 `tests/comp_flicker.py SHOT` for steady brightness while edits render on a busy machine.
 
-**Colour** in the toolbar picks how the picture is shown: the views of an OpenColorIO config, ACES 2.0 SDR
+The **colour** button under the picture picks how the picture is shown: the views of an OpenColorIO config, ACES 2.0 SDR
 first. The config is `$OCIO`, else `"ocio"` in `punk_manager.json`, else Houdini's. `"ocioDisplay"` and
 `"ocioView"` set what it starts with, for example `"Display P3 - Display"` for a P3 monitor. While
 something changes or renders, ACES views are drawn through a table, mostly within one 8-bit step; the
