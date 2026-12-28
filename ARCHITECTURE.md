@@ -696,6 +696,16 @@ and keys work as in 4.9.
 - **Not in it:** the f-stop itself (it is shown), clicking in the picture to focus.
 - **Check:** `tests/camera_dof.py`.
 
+### 4.12 The view and the camera (2026-12-28; built)
+
+Moving around with the mouse moves the view, never the shot's camera. While the view is somewhere else the picture has an
+orange border (on the screen only, not in saved images). A right-click on a camera, in the Shot panel or on the menu under
+the picture, has **Go to camera view** and **Lock view to camera**. Locked, the mouse doesn't move the view; the view still
+follows an animated camera, and another camera can be chosen. The lock is kept with the comp settings (`lockView`).
+
+- **Not in it:** moving the shot's camera itself by moving the view (Blender's "Lock Camera to View").
+- **Check:** `tests/camera_menu.py`.
+
 ## 5. Open questions for Jens
 
 1. Transport between app and servers: a local socket plus shared memory (proposed), or gRPC as
@@ -1026,3 +1036,5 @@ PERFPLAN.)
 
 - **2026-12-28, depth of field** (4.11). `tests/camera_dof.py` passes on CPU and GPU; the other window tests pass on the CPU.
   On Moore Lane (GPU, 640 wide) the living room fireplace camera, f/8 focused at 0.53 m, is sharp with it off.
+
+- **2026-12-28, the view and the camera** (4.12). `tests/camera_menu.py` passes on CPU and GPU, the other window tests on the CPU.

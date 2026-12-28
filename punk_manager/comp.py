@@ -99,6 +99,7 @@ class State:
         self.passes = {}      # pass name -> {"on": bool, "solo": bool}
         self.denoise = False  # the comp window shows denoised pictures
         self.camera = ""      # the one picked in the comp window's menu
+        self.lock_view = False    # the mouse doesn't move the view away from the camera
         self.look = {}        # the chosen {"film", "print"} or {"display", "view"}; empty: never chosen
 
     def set_groups(self, groups):
@@ -146,6 +147,8 @@ class State:
                "passes": self.passes}
         if self.denoise:
             out["denoise"] = True
+        if self.lock_view:
+            out["lockView"] = True
         if self.camera:
             out["camera"] = self.camera
         if self.look:
@@ -180,6 +183,7 @@ class State:
         self.look = dict(data.get("look") or {})
         self.denoise = bool(data.get("denoise"))
         self.camera = str(data.get("camera") or "")
+        self.lock_view = bool(data.get("lockView"))
 
 
 def state_path(lighting_path):

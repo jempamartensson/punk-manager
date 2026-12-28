@@ -2,7 +2,8 @@
 
 Goes to another camera, with another shape of picture, and back: the same servers go on, the
 picture is the one a server started on that camera gives, moving around and R start
-from the new camera, the choice is remembered, and film is on every camera.
+from the new camera, the choice is remembered, and film is on every camera. A border shows that
+the view was moved; a right-click on a camera goes back to it and locks the view to it.
 """
 import argparse
 import os
@@ -77,6 +78,33 @@ def pictures():
     return {r.name: {k: np.array(v) for k, v in r.session.read(("color", "primId"))[0].items()} for r in win.live_runs()}
 
 
+def border():
+    """Is the orange border on the screen?"""
+    shown = win.canvas.grab().toImage()
+    im, W, H = win.canvas.image, win.canvas.width(), win.canvas.height()
+    k = min(W / im.width(), H / im.height())
+    c = shown.pixelColor(int((W - im.width() * k) / 2) + 1, H // 2)
+    return c.red() > 200 and 100 < c.green() < 180 and c.blue() < 60
+
+
+def wheel():
+    c, P = win.canvas, app.QtCore.QPoint
+    at = app.QtCore.QPointF(c.width() / 2, c.height() / 2)
+    q.sendEvent(c, app.QtGui.QWheelEvent(at, app.QtCore.QPointF(c.mapToGlobal(at.toPoint())), P(0, 0), P(0, 120), app.QtCore.Qt.NoButton,
+                                         app.QtCore.Qt.NoModifier, app.QtCore.Qt.NoScrollPhase, False))
+
+
+def right_click(path, text):
+    """Pick a line of the menu that a right-click on the camera in the Shot panel opens."""
+    win.tree.customContextMenuRequested.emit(win.tree.visualItemRect(win.camera_items[path]).center())
+    menu = q.activePopupWidget()
+    act = next(x for x in menu.actions() if x.text() == text)
+    if act.isEnabled():
+        act.trigger()
+    menu.close()
+    return act.isEnabled()
+
+
 fresh = None
 try:
     before = pictures()
@@ -101,6 +129,7 @@ try:
     same = (want["primId"] >= 0) == (there["back"]["primId"] >= 0)
     check(other < 0.02 and same.mean() > 0.995,
           "and is what a server started on it gives (%.2f%% apart, %.2f%% of the outlines)" % (100 * other, 100 * same.mean()))
+    check(not border(), "no border at the camera")
     win.on_drag_changed(True)
     for _ in range(10):
         win.on_drag("orbit", 12, 0)
@@ -109,9 +138,42 @@ try:
     moved = pictures()
     check(np.abs(moved["back"]["color"] - there["back"]["color"]).mean() > 1e-3 and
           np.linalg.norm(win.matrix[3, :3] - win.home[3, :3]) > 1e-3, "moving around starts from it")
+    check(border(), "a border shows that the view was moved")
+    if a.shots:
+        win.grab().save(os.path.join(a.shots, "camera_moved.png"))
     q.sendEvent(win, app.QtGui.QKeyEvent(app.QtCore.QEvent.KeyPress, app.QtCore.Qt.Key_R, app.QtCore.Qt.NoModifier))
     back = pictures()
     check(np.abs(back["back"]["color"] - there["back"]["color"]).mean() / there["back"]["color"].mean() < 0.02, "R goes back to it")
+    check(not border(), "and the border is gone")
+    check(not right_click(SECOND, "Go to camera view"), "at the camera there is nothing to go back to")
+    wheel()
+    pictures()
+    check(border() and win.view_moved(), "the wheel moves the view")
+    check(right_click(SECOND, "Go to camera view"), "right-click, Go to camera view")
+    pictures()
+    check(not border() and not win.view_moved(), "goes back to it")
+    wheel()
+    right_click(SECOND, "Lock view to camera")
+    spin(lambda: False, 0.05)
+    check(win.state.lock_view and not win.view_moved(), "Lock view to camera goes back to it")
+    wheel()
+    win.on_drag("orbit", 30, 0)
+    pictures()
+    check(not win.view_moved() and not border(), "locked, the mouse doesn't move the view")
+    if a.shots:
+        win.grab().save(os.path.join(a.shots, "camera_locked.png"))
+    right_click(FIRST, "Lock view to camera")
+    pictures()
+    check(win.state.lock_view and str(win.camera) == FIRST and "locked" in win.camera_items[FIRST].text(0) and
+          "locked" not in win.camera_items[SECOND].text(0), "locking to another camera goes to that one")
+    remembered = comp.State()
+    remembered.load(win.state_path)
+    check(remembered.lock_view, "the lock is remembered")
+    right_click(FIRST, "Lock view to camera")
+    wheel()
+    check(win.view_moved() and not win.state.lock_view, "unlocked, the view moves again")
+    right_click(SECOND, "Go to camera view")
+    pictures()
     saved = comp.State()
     saved.load(win.state_path)
     check(saved.camera == SECOND, "the choice is remembered: %s" % saved.camera)

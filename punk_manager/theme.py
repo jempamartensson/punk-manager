@@ -16,6 +16,7 @@ ACCENT, ACCENT_HOVER, HOT = "#2d8ceb", "#4aa0f5", "#3d8ff5"
 HOVER, PRESSED = "#303030", "#454545"
 FIELD, BORDER, SEPARATOR = "#171717", "#3a3a3a", "#343434"
 GREEN = "#3ca64c"
+MOVED = "#e8920d"           # the border while the view is not the camera's
 PASS_LABEL = "#a89677"      # sandstone, as EffectCraft's compositions
 LIGHT_LABELS = ("#677de0", "#b53838", "#4aa44c", "#e8920d", "#3da2a5", "#e4d84c", "#e5bcc9", "#a9a9ca",
                 "#e7c19e", "#f46dd6", "#b3c7b3", "#7f452a")
