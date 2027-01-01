@@ -98,7 +98,8 @@ class State:
         self.sets = {}        # pass name -> {group name: Layer}, in the order shown
         self._kept = {}       # the same as read from the file, until set_groups
         self._shared = {}     # group name -> settings, from a file older than the sets: every pass starts with them
-        self.passes = {}      # pass name -> {"on": bool, "solo": bool, "in": frame, "out": frame}
+        self.passes = {}      # pass name -> {"on": bool, "solo": bool, "in": frame, "out": frame,
+                              #  "film": {"on", "film", "print"}, "denoise": {"on"}}: the effects on it alone
         self.work = None      # (first, last) frame that is played; None: the whole shot
         self.opened = None    # the keys of the open rows of the timeline; None: never chosen
         self.denoise = False  # the comp window shows denoised pictures
@@ -341,6 +342,14 @@ def write_exr(path, rgb, alpha, meta=None, space="Rec.709"):
             os.unlink(tmp)
         raise RuntimeError("could not write %s: %s" % (path, out.geterror() if out else oiio.geterror()))
     os.replace(tmp, path)
+
+
+def from_display(code, space="Rec.709"):
+    """What to_display shows as these sRGB values (0 to 1)."""
+    x = np.where(code <= 0.04045, code / 12.92, np.power((np.maximum(code, 0.0) + 0.055) / 1.055, 2.4))
+    if TO_REC709[space] is not None:
+        x = np.maximum(x @ np.linalg.inv(TO_REC709[space]).T, 0.0)
+    return x.astype(np.float32)
 
 
 def to_display(rgb, exposure=0.0, space="Rec.709"):

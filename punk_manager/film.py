@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 
+import numpy as np
+
 from . import config as cfgmod, display, serve
 
 SPACE = "film layers"     # make_ocio.py's name for the renderer's film images
@@ -178,4 +180,17 @@ class FilmLook(display.Look):
     def __init__(self, config, screen, view, film, print_):
         super().__init__(config, SPACE, screen, view, table=False)   # quick enough as it is
         self.film, self.print = film, print_
+        self._float = config.getProcessor(display.ocio.DisplayViewTransform(SPACE, screen, view)).getOptimizedCPUProcessor(
+            display.ocio.BIT_DEPTH_F32, display.ocio.BIT_DEPTH_F32, display.ocio.OPTIMIZATION_DEFAULT)
         self.title = film.title + (" on " + print_.title if print_ else "")
+
+    def linear(self, rgb, alpha, screen):
+        """One layer of a comp on this film (4.15): from film layers to the comp's own
+        linear colours, such that the look `screen` shows them as the film does.
+        rgb is premultiplied by alpha, before and after."""
+        out, here = np.zeros(rgb.shape, np.float32), alpha > 1e-4
+        if here.any():
+            a = alpha[here][:, None, None]
+            code = display._apply(self._float, rgb[here][:, None, :] / a, 1.0, False)
+            out[here] = (screen.undo(np.clip(code, 0.0, 1.0)) * a)[:, 0]
+        return out

@@ -153,11 +153,11 @@ class RangeBar(QtWidgets.QWidget):
 
     def paintEvent(self, _e):
         p = QtGui.QPainter(self)
-        p.fillRect(self.rect(), theme.color("tl-panel"))
+        p.fillRect(self.rect(), theme.color("chrome"))
         a, b = (self._map(v) for v in self._range())
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        p.setBrush(theme.color("tl-range"))
+        p.setBrush(theme.color("control-line"))
         p.drawRoundedRect(QtCore.QRectF(a, 2, max(1, b - a), 8), 2, 2)
         p.setBrush(theme.color("tl-accent"))
         for x in (a - 2, b - 3):
@@ -214,14 +214,14 @@ class FrameRuler(QtWidgets.QWidget):
     def paintEvent(self, _e):
         p = QtGui.QPainter(self)
         w, h, s = self.width(), self.height(), self.span
-        p.fillRect(self.rect(), theme.color("tl-panel"))
+        p.fillRect(self.rect(), theme.color("chrome"))
         p.setFont(theme.font("small"))
         fm = p.fontMetrics()
         per = (w - 2 * PAD) / (s.v1 - s.v0)      # pixels per frame
         room = fm.horizontalAdvance("%d" % s.last) + 16
         step = next((n * 10 ** k for k in range(9) for n in (1, 2, 5) if n * 10 ** k * per >= room), 10 ** 9)
         small = next((n for n in (step // 10, step // 5, step // 2, step) if n >= 1 and n * per >= 4), step)
-        tick = theme.color("tl-tick")
+        tick = theme.color("control-line")
         n = -int(-s.v0 // small) * small
         while s.last > s.first and n <= min(s.last, s.v1):
             x, big = round(self._x(n)), n % step == 0
@@ -241,9 +241,9 @@ class FrameRuler(QtWidgets.QWidget):
             p.drawRect(QtCore.QRectF(x - 0.5, 20, 1, h - 20))
 
 
-def bar_color(label, selected):
-    """EffectCraft's: the label colour mixed with grey."""
-    k, c, g = 0.62 if selected else 0.45, QtGui.QColor(label), 0x3a
+def bar_color(label, selected, on=True):
+    """EffectCraft's: the label colour mixed with grey. Little of it is left when the layer is off."""
+    k, c, g = (0.8 if selected else 0.55) * (1.0 if on else 0.3), QtGui.QColor(label), 0x40
     return QtGui.QColor(*[int(k * v + (1 - k) * g) for v in (c.red(), c.green(), c.blue())])
 
 
@@ -258,6 +258,8 @@ class Track(QtWidgets.QWidget):
         super().__init__()
         self.span, self.label, self.trims = span, label, trims
         self.keys, self.bounds, self.selected = (), (None, None), False
+        self.ground = "chrome"   # the colour behind it
+        self.lit = lambda: True  # is the layer on?
         self._drag = None        # ("in" | "out", ) or ("key", its frame, where it is now)
         span.changed.connect(self.update)
         self.setMouseTracking(True)
@@ -321,15 +323,15 @@ class Track(QtWidgets.QWidget):
     def paintEvent(self, _e):
         p = QtGui.QPainter(self)
         w, h, s = self.width(), self.height(), self.span
-        p.fillRect(self.rect(), theme.color("tl-selected" if self.selected and not self.label else "tl-bg"))
+        p.fillRect(self.rect(), theme.color("selected" if self.selected and not self.label else self.ground))
         if self.label:
             a, b = (s.x(f, w) for f in self.ends())
             r = QtCore.QRectF(round(a), 2, max(2, round(b) - round(a) + 1), h - 5)
-            p.fillRect(r, bar_color(self.label, self.selected))
+            p.fillRect(r, bar_color(self.label, self.selected, self.lit()))
             if self.selected:
                 p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 90), 1))
                 p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
-        p.fillRect(0, h - 1, w, 1, theme.color("tl-line"))
+        p.fillRect(0, h - 1, w, 1, theme.color("line"))
         s.draw_playhead(p, self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         p.setPen(QtGui.QPen(theme.color("handle-edge"), 1))

@@ -72,8 +72,8 @@ QDoubleSpinBox#hot { background: transparent; border: none; color: @tl-value; pa
     selection-background-color: @tl-accent; selection-color: @text-strong; }
 QDoubleSpinBox#number:focus, QDoubleSpinBox#hot:focus { background: @field; }
 QDoubleSpinBox#hot:disabled { color: @handle-line; }
-QWidget#timeline { background: @tl-panel; }
-QScrollArea#timelineRows, QWidget#timelineRows { background: @tl-bg; }
+QWidget#timeline { background: @chrome; }
+QScrollArea#timelineRows, QWidget#timelineRows { background: @chrome; }
 QLabel#tlName { font-size: 13px; font-weight: 500; }
 QLabel#tlText { font-size: 13px; }
 QLabel#tlHead { font-size: 12px; color: @text-muted; }

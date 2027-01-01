@@ -68,9 +68,9 @@ export HOUDINI_PATH="$HOME/dev/pbrt_hydra/houdini;&"
 punk-manager app /tmp/pm/shot_010.usda        # --pass NAME to start with only that one, --device gpu
 ```
 
-The window has two workspaces, in the top bar. **Light** has the cameras and effects at the left, the picture, the
-properties, and the render layers with their timeline at the bottom. **Animate** has a taller timeline, with the cameras and
-effects in it too. The three buttons beside Save EXR show or hide a panel. Rest the pointer on anything for what it does;
+The window has two workspaces, in the top bar. **Light** has the cameras at the left, the picture, the
+properties, and the render layers and effects with their timeline at the bottom. **Animate** has a taller timeline, with the cameras
+in it too. The three buttons beside Save EXR show or hide a panel. Rest the pointer on anything for what it does;
 everything else is in the menu under *Punk-Manager*. The look is Punk UI (`~/dev/punk-ui`), in IBM Plex Sans:
 `sudo apt install fonts-ibm-plex`. The timeline follows EffectCraft's. Check: `tests/workspaces.py`.
 
@@ -81,6 +81,10 @@ layer opens to its lights, a light to groups of values, a group to the values.
   The values of a light itself (under *Light* and *Transform*) are the same in all render layers, and are rendered.
 - Blue numbers are dragged sideways (Shift: faster, Ctrl: finer) or clicked to type. A right-click has Solo, and for a light
   Split into parts (diffuse, specular, refraction, volume and what is seen directly), To light and Reset.
+- **Effects** (Film, Denoise) are rows above what they change. The two at the top are for the whole picture. *Add effect*, or a
+  right-click on a render layer, puts one right above that layer, and it changes only that layer. The blue name on a Film row
+  chooses the stock and the print; Del takes the row away. While the whole picture has an effect, the same one on a layer waits.
+  Grain, halation and sharpness need the Film at the top. Check: `tests/effects.py`.
 - **Bars:** drag an end to trim a render layer, or Alt+[ and Alt+] for this frame. Outside its bar it isn't in the picture.
 - **Keys** are diamonds: click one to go to its frame, drag it to move it, J and K for the one before and after.
 - **Zoom** with the bar on top, the slider at the bottom or Ctrl and the wheel; Shift and the wheel moves along.

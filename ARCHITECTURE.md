@@ -515,7 +515,7 @@ says on saving that other programs need the film look to show it.
 point that the Colour menu isn't remembered.
 
 **Not in this step.** Grain, halation, sharpness; printer lights; a different film per pass (layers of
-two stocks can't be added); film in `punk-manager view`; film in `punk-manager render`'s final frames.
+two stocks can't be added; *4.15 does it another way*); film in `punk-manager view`; film in `punk-manager render`'s final frames.
 
 **Check.**
 - `tests/film_groups.py` still passes.
@@ -735,10 +735,11 @@ colour labels on lights; the red and orange warnings stay.
 ### 4.14 Render layers in an EffectCraft timeline (2027-01-01; agreed and built)
 
 Jens: EffectCraft's layer panel and timeline at the bottom in both workspaces, per render layer, with the same functions and
-its full look; each render layer with its own light settings; only cameras and effects at the left.
+its full look; each render layer with its own light settings; only cameras and effects at the left. Later that day: the
+effects in the timeline too, and the greys of Punk UI in place of EffectCraft's.
 
 - **Where:** `timeline.py` has what draws time (`Span`, `RangeBar`, `FrameRuler`, `Track`), `layers.py` the rows. There are
-  two `LayerList`s: one at the left, one in the timeline. The cameras and effects are in the left one, or in the timeline
+  two `LayerList`s: one at the left, one in the timeline. The cameras are in the left one, or in the timeline
   while the left panel is hidden (`Window.places`).
 - **Comp settings per pass.** `comp.State.sets` is `{pass: {group: Layer}}`, saved as `passLayers`. An older file's `layers`
   go to every pass. What a server is asked for (light images, split parts, guides) is per pass too (`PassRun.specs`).
@@ -751,6 +752,27 @@ its full look; each render layer with its own light settings; only cameras and e
 - **Not taken over** from EffectCraft, as there is nothing behind them here: audio, lock, blending modes, track mattes,
   parenting, the switches, the graph editor, and the RAM preview. Keys are moved one frame's worth at a time.
 - **Check:** `tests/workspaces.py`.
+
+### 4.15 Effects on one render layer (2027-01-01; agreed and built)
+
+Jens: the effects stack in the timeline too, such as Film as a layer above foreground that changes only foreground.
+
+- **Where:** `State.passes[name]["film"]` and `["denoise"]`. The order is fixed: denoise, then film, as the noise is in the
+  film layers. The whole picture's effects stay as they were (4.5, 4.7) and go before a pass's own.
+- **Film.** Only that pass's server renders on the film (`Window._film_of`, `PassRun.film`); the others keep theirs. Film
+  layers can't be added to ACEScg, so the pass is developed first (`FilmLook.linear`): divided by alpha, through the film's
+  look to sRGB, back through the view on screen (`Look.undo`), times alpha. It is then ordinary linear light in the comp, and
+  the view shows it as the film's own look does. Undoing ACES 2.0 SDR is exact to 0.05 of an 8-bit step; ACES 1.0 is off by up
+  to 2 in most colours and more in the most saturated.
+- **So** the linear comp, and a saved EXR, hold that layer for the view it was made in: in another view the saved file looks
+  different. White in the film is very bright there (up to 128), which makes edges of blown-out areas hard. The view's
+  exposure acts on the developed layer, not on the film.
+- **Changing** works per pass as it does for all (4.5.4): the old image stays, in its own look, until the new one is there. When
+  the server fails, that pass goes back.
+- **Denoise** on one pass runs on its image with its own guides, in the denoiser's thread, before the passes are laid over each
+  other. The EXR stays as rendered, with a `.denoised.exr` beside it.
+- **Not in it:** grain, halation and sharpness on one pass, and effects with a beginning and an end.
+- **Check:** `tests/effects.py`.
 
 ## 5. Open questions for Jens
 

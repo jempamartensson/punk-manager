@@ -178,7 +178,7 @@ def window_checks():
     FRONT, BACK = ("light", "front", "Key"), ("light", "back", "Key")
     check(win.left.isVisible() and win.timeline.isVisible() and not win.side.rows and not win.layers.camera_rows and
           set(win.camera_rows) == {"/World/Cam"} and set(win.effect_rows) == {"film", "denoise"},
-          "Light: cameras and effects at the left, the render layers in the timeline, nothing twice")
+          "Light: cameras at the left, render layers and effects in the timeline, nothing twice")
     row = win.rows["front", "Key"]
     check(list(win.pass_rows) == ["front", "back"] and len(win.rows) == 8 and row.desc.text() == "Rect light, 5600 K",
           "each render layer opens to its own lights")
@@ -235,7 +235,7 @@ def window_checks():
     win.workspaces["Animate"].click()
     spin(t=0.1)
     check(win.timeline.isVisible() and not win.left.isVisible() and set(win.layers.camera_rows) == {"/World/Cam"} and
-          win.camera_rows is win.layers.camera_rows, "Animate: the cameras and effects are in the timeline too")
+          win.camera_rows is win.layers.camera_rows, "Animate: the cameras are in the timeline too")
     check(win.selected == FRONT and win.rows["front", "Key"].selected, "the selection stays")
     lay = win.layers
     track = win.rows["front", "Key"].track
@@ -380,7 +380,7 @@ def window_checks():
     check(not solo.layer.solo and apart(picture(), whole) < 1e-3, "its button ends that")
     titles = lambda key: [x.text().split("\t")[0] for x in win.row_menu(key).actions() if x.text()]
     check(titles(FRONT) == ["Solo", "Split into parts", "To light", "Reset"] and titles(("pass", "back")) == [
-        "Solo", "Begin at this frame", "End at this frame", "Whole shot"], "the right-click menus")
+        "Solo", "Begin at this frame", "End at this frame", "Whole shot", "Film on back", "Denoise on back"], "the right-click menus")
     win.split_group("front", "Key", True)
     check(("front", "Key", "Diffuse") in win.rows and ("back", "Key", "Diffuse") not in win.rows and spin(
         lambda: settled() and ("Key", "Diffuse") in win.runs[0].images["groups"]), "a light is split in one render layer")

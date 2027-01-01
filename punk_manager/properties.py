@@ -472,7 +472,19 @@ class FilmEditor(Group):
         for p in self.effects.values():
             p.show_on(True)
         self.develop = theme.button("Develop still")
-        self.add(Section("Develop", list(self.effects.values()), more=[_holder(self.develop)]))
+        self.stock = theme.MenuButton("", most=300)
+        theme.describe(self.stock, "Film stock", "The film it is rendered on, and the print it is shown on. Another film renders again, "
+                       "another print doesn't.")
+        self.note = theme.label("Only this render layer is on film. Grain, halation and sharpness are made for a whole picture: they "
+                                "need the Film at the top.", "small")
+        self.note.setWordWrap(True)
+        self.add(Section("Film", more=[_holder(self.stock)]),
+                 Section("Develop", list(self.effects.values()), more=[_holder(self.develop)]), Section("Only here", more=[_holder(self.note)]))
+
+    def show_for(self, one):
+        """one: it is the film of a single render layer."""
+        self.sections[1].wanted, self.sections[2].wanted = not one, one
+        self.update_shown()
 
 
 class DenoiseEditor(Group):
@@ -545,8 +557,10 @@ class Properties(QtWidgets.QWidget):
         kind = None if layer or row is None else key[0]
         self.comp.row = row if layer else None
         for g, on in ((self.comp, layer), (self.camera, kind == "camera"), (self.render, kind == "pass"),
-                      (self.film, key == ("effect", "film")), (self.denoise, key == ("effect", "denoise"))):
+                      (self.film, kind == "effect" and key[-1] == "film"), (self.denoise, kind == "effect" and key[-1] == "denoise")):
             g.setVisible(on)
+        if kind == "effect":
+            self.film.show_for(len(key) == 3)
         if kind == "pass":
             self.render.prims.setText(row.prims.replace(", ", "\n"))
         self.light.show_lights(row.layer.lights if layer else [])

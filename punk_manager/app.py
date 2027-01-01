@@ -56,6 +56,11 @@ class PassRun:
         self.guides = False      # albedo and normals are among them
         self.no_alpha = False    # it should lie over another pass but has no alpha
         self.film = None         # the film (its file) its server renders on
+        self.shown_film = None   # the film of its images on screen
+        self.want = None         # the look of the film on this pass alone (4.15), or None
+        self.look = None         # the one that belongs to its images on screen
+        self.making = None       # (film, print, future): a look being made for it
+        self.developed = {}      # kind of picture: (images, gains, look, screen, its image on film)
         self.held = None         # (images, msg, no_alpha) of a new frame, until every pass has it
         self.next = None         # (images, msg, no_alpha) on a new film, until every pass has them
 
@@ -170,7 +175,7 @@ class Window(QtWidgets.QMainWindow):
         self.shown_film = None    # the film of the images on screen
         self.look = self.displays.look
         self._making = None       # (film, print, future): a look being made
-        self._film_failed = None  # why the servers on a new film gave up
+        self._film_failed = None  # why a server on a new film gave up
         self._maker = ThreadPoolExecutor(1)
         # Denoising (4.7): beside the window, one picture at a time, the newest next.
         self.denoiser = denoise.Denoiser(cfg)
@@ -234,6 +239,7 @@ class Window(QtWidgets.QMainWindow):
         for r in self.runs:
             p = self.state.passes.setdefault(r.name, {})
             p["on"] = (r.name in live) if live else p.get("on", True)
+            self._make_pass_film(r, wait=True)
         self.selected = ("camera", str(self.camera)) if self.camera else None
         if self.state.work:
             self.span.set_work(*self.state.work)
@@ -272,11 +278,12 @@ class Window(QtWidgets.QMainWindow):
 
     @property
     def effect_rows(self):
-        return self.places.effect_rows
+        """"film" and "denoise" on the whole picture, or (pass, kind)."""
+        return self.layers.effect_rows
 
     @property
     def places(self):
-        """The list with the cameras and the effects: at the left, or the timeline while that is hidden."""
+        """The list with the cameras: at the left, or the timeline while that is hidden."""
         return self.layers if self.layers.places else self.side
 
     @property
@@ -285,7 +292,7 @@ class Window(QtWidgets.QMainWindow):
         return self.camera_rows[str(self.camera)].lock
 
     def _build(self):
-        """The top bar; cameras and effects, the picture, the properties; the timeline with the render layers."""
+        """The top bar; the cameras, the picture, the properties; the timeline with the render layers and effects."""
         paths = [str(p) for p in parts.camera_paths(self.stage)]
         if self.camera and str(self.camera) not in paths:
             paths.insert(0, str(self.camera))
@@ -378,8 +385,8 @@ class Window(QtWidgets.QMainWindow):
         box.setContentsMargins(2, 2, 2, 2)
         box.setSpacing(2)
         self.workspaces = {}
-        for text, tip in (("Light", "The cameras and effects at the left, a large picture, and the render layers under it."),
-                          ("Animate", "A taller timeline, with the cameras and effects in it too.")):
+        for text, tip in (("Light", "The cameras at the left, a large picture, and the layers and effects under it."),
+                          ("Animate", "A taller timeline, with the cameras in it too.")):
             b = self.workspaces[text] = theme.button(text, "switch", lambda text=text: self.set_workspace(text))
             b.setCheckable(True)
             theme.describe(b, text, tip)
@@ -389,8 +396,8 @@ class Window(QtWidgets.QMainWindow):
         box.setSpacing(10)
         box.addStretch(1)
         self.toggles = {}
-        for side, text, tip in (("left", "Cameras and effects", "Shows or hides them at the left. Hidden, they are in the timeline."),
-                                ("bottom", "Timeline", "Shows or hides the render layers and their timeline."),
+        for side, text, tip in (("left", "Cameras", "Shows or hides them at the left. Hidden, they are in the timeline."),
+                                ("bottom", "Timeline", "Shows or hides the layers, the effects and their timeline."),
                                 ("right", "Properties", "Shows or hides the properties.")):
             b = self.toggles[side] = theme.IconButton("ui/panel-" + side, size=(32, 30), plate=True)
             b.clicked.connect(lambda on, side=side: self.show_panel(side, on))
@@ -531,11 +538,19 @@ class Window(QtWidgets.QMainWindow):
         foot, row = side(26, (8, 0, 8, 0), 6)
         reset = theme.button("Reset all lights", "link", self.reset_layers)
         theme.describe(reset, "Reset all lights", "Takes the comp's changes off every light in every render layer.")
+        effect = theme.MenuButton("Add effect", "tl-value")
+        effect.setFixedHeight(22)
+        menu = QtWidgets.QMenu(effect)
+        menu.aboutToShow.connect(lambda: (menu.clear(), self._effect_menu(menu)))
+        effect.setMenu(menu)
+        theme.describe(effect, "Add effect", "Film or Denoise on one render layer. It gets a row above that layer.")
+        row.addWidget(effect)
+        row.addSpacing(8)
         row.addWidget(reset)
         row.addStretch(1)
         self.zoom = theme.Slider(0.0, 1.0, 0.0, 0.05, decimals=3)
         self.zoom.setFixedWidth(150)
-        self.zoom.track = "tl-range"
+        self.zoom.track = "well"
         self.zoom.setEnabled(span.end - span.first > 5)
         self.zoom.valueChanged.connect(span.set_zoomed)
         span.changed.connect(lambda: self.zoom.setValue(span.zoomed()))
@@ -570,11 +585,14 @@ class Window(QtWidgets.QMainWindow):
         self.props.render.restart.clicked.connect(lambda *_: self.sync_sessions(restart=True))
         self.effects = {name: p.tick for name, p in self.props.film.effects.items()}
         self.develop_button = self.props.film.develop
+        menu = QtWidgets.QMenu(self.props.film.stock)
+        menu.aboutToShow.connect(lambda: self.fill_film_menu(menu, self._effect_target()))
+        self.props.film.stock.setMenu(menu)
         self.develop_button.clicked.connect(lambda *_: self.develop_still())
 
     # -- panels ----------------------------------------------------------------
     def set_workspace(self, name):
-        """Light: cameras and effects at the left. Animate: in a taller timeline."""
+        """Light: the cameras at the left. Animate: in a taller timeline."""
         animate = name == "Animate"
         self.props.show()
         self.show_panel("bottom", True)
@@ -621,22 +639,11 @@ class Window(QtWidgets.QMainWindow):
         if screen not in screens:
             screen = screens[0]
 
-        def add(to, text, on, go):
-            a = to.addAction(text)
-            a.setCheckable(True)
-            a.setChecked(on)
-            a.triggered.connect(lambda *_: go())
-
         def add_views(to, name):
             for v in self.displays.views(name):
-                add(to, v, not now.film and (name, v) == (now.display, now.view),
+                self._add_choice(to, v, not now.film and (name, v) == (now.display, now.view),
                     lambda v=v: self.set_look(name, v))
 
-        def add_films(to, films):
-            for s in films:
-                tungsten = s.tungsten and "tungsten" not in s.title.lower()
-                add(to, s.title + (" (tungsten)" if tungsten else ""), now.film is s,
-                    lambda s=s: self.set_film(s.name))
         menu.addSection(screen)
         add_views(menu, screen)
         if len(screens) > 1:
@@ -645,17 +652,7 @@ class Window(QtWidgets.QMainWindow):
             if name != screen:
                 add_views(menu.addMenu(name), name)
         menu.addSection("Film")
-        if self._no_film():
-            menu.addAction("Film: " + self._no_film()).setEnabled(False)
-        else:
-            top, rest = self.films.menu()
-            add_films(menu, top)
-            if rest:
-                add_films(menu.addMenu("More films"), rest)
-            prints = menu.addMenu("Print")
-            prints.setEnabled(bool(now.film and now.print))
-            for s in self.films.prints() if now.film and now.print else ():
-                add(prints, s.title, now.print is s, lambda s=s: self.set_film(now.film.name, s.name))
+        self._add_films(menu, now if now.film else None, self.set_film)
         self.look_button.setText(now.title)
         self.look_button.updateGeometry()
         theme.describe(self.look_button, "Colour view", "How the picture's colours are shown. Saved EXRs stay linear. " + (
@@ -673,21 +670,173 @@ class Window(QtWidgets.QMainWindow):
             self._last_film = (now.film.name, now.print.name if now.print else None)
         else:
             self._last_screen = (now.display, now.view)
-        self.props.comp.set_film(bool(now.film))
-        self.props.comp.sync()
         self._show_effects()
 
+    @staticmethod
+    def _add_choice(to, text, on, go):
+        a = to.addAction(text)
+        a.setCheckable(True)
+        a.setChecked(on)
+        a.triggered.connect(lambda *_: go())
+
+    def _add_films(self, menu, now, choose):
+        """now: the film look there is, or None. choose(film, print)."""
+        if self._no_film():
+            menu.addAction("Film: " + self._no_film()).setEnabled(False)
+            return
+
+        def add(to, films):
+            for s in films:
+                tungsten = s.tungsten and "tungsten" not in s.title.lower()
+                self._add_choice(to, s.title + (" (tungsten)" if tungsten else ""), bool(now) and now.film is s,
+                                 lambda s=s: choose(s.name))
+        top, rest = self.films.menu()
+        add(menu, top)
+        if rest:
+            add(menu.addMenu("More films"), rest)
+        prints = menu.addMenu("Print")
+        prints.setEnabled(bool(now and now.print))
+        for s in self.films.prints() if now and now.print else ():
+            self._add_choice(prints, s.title, now.print is s, lambda s=s: choose(now.film.name, s.name))
+
+    def fill_film_menu(self, menu, name):
+        """The stocks for a pass, or for the whole picture (name: None)."""
+        for a in menu.actions():
+            if a.menu():
+                a.menu().deleteLater()
+        menu.clear()
+        if name is None:
+            self._add_films(menu, self.look if self.look.film else None, self.set_film)
+        else:
+            self._add_films(menu, self._run(name).want, lambda film, print_=None: self.add_effect(name, "film", film, print_))
+
+    # -- effects on one pass (4.15) ---------------------------------------------
+    def _run(self, name):
+        return next(r for r in self.runs if r.name == name)
+
+    def _effect_target(self):
+        """The pass the selected effect is on; None: the whole picture."""
+        key = self.selected
+        return key[1] if key and key[0] == "effect" and len(key) == 3 else None
+
+    def _effect_menu(self, menu, names=None):
+        """Add effects to these passes: by default the selected one first, then the others."""
+        if names is None:
+            now = self.selected[1] if self.selected and (
+                self.selected[0] in ("pass", "light") or len(self.selected) == 3) else None
+            names = sorted((r.name for r in self.runs), key=lambda n: n != now)
+        for i, name in enumerate(names):
+            if i:
+                menu.addSeparator()
+            for kind in ("film", "denoise"):
+                a = menu.addAction("%s on %s" % (kind.capitalize(), name))
+                a.setEnabled(kind not in self.state.passes[name] and not (
+                    self._no_film() if kind == "film" else self.denoiser.problem))
+                a.triggered.connect(lambda *_, name=name, kind=kind: self.add_effect(name, kind))
+
+    def add_effect(self, name, kind, film=None, print_=None):
+        """Put an effect on one pass, switched on; for film also: choose another stock."""
+        e = self.state.passes[name].setdefault(kind, {})
+        e["on"] = True
+        if kind == "film":
+            if film is None and "film" not in e:
+                top, rest = self.films.menu() if not self._no_film() else ((), ())
+                film, print_ = self._last_film or (next((s.name for s in list(top) + list(rest)), None), None)
+            if film is not None:
+                e["film"], e["print"] = film, print_
+        self._effects_changed(name, kind)
+        QtCore.QTimer.singleShot(0, lambda: self.select(("effect", name, kind)))
+
+    def remove_effect(self, name, kind):
+        self.state.passes[name].pop(kind, None)
+        if self.selected == ("effect", name, kind):
+            self.selected = ("pass", name)
+        self._effects_changed(name, kind)
+
+    def effect_switched(self, name, kind, on):
+        """The eye of an effect."""
+        if name is None:
+            self.film_toggled(on) if kind == "film" else self.set_denoise(on)
+            return
+        self.state.passes[name][kind]["on"] = bool(on)
+        self._effects_changed(name, kind)
+
+    def _effects_changed(self, name, kind):
+        if kind == "film":
+            self._make_pass_film(self._run(name))
+        self._clean_next = None
+        self._save_timer.start(400)
+        self.dirty = True
+        # Not now: this can be the click on a row that goes.
+        QtCore.QTimer.singleShot(0, self._fill_layers)
+
+    def _make_pass_film(self, r, wait=False):
+        """Make the look of the film on this pass alone. pump() takes it from there; wait: it is there at once."""
+        e, r.making = self.state.passes[r.name].get("film"), None
+        if not e or not e.get("on", True):
+            return self._pass_film(r, None)
+        try:
+            if self._no_film():
+                raise RuntimeError(self._no_film())
+            film, print_ = self.films.find(e.get("film"), e.get("print"))
+            if wait:
+                r.want = self.films.look(film, print_)
+            else:
+                r.making = (film, print_, self._maker.submit(self.films.look, film, print_))
+        except RuntimeError as problem:
+            e["on"] = False
+            self.say("Film on %s: %s" % (r.name, problem), 10000)
+            r.want = None
+
+    def _pass_film(self, r, look):
+        r.making, r.want = None, look
+        if hasattr(self, "timer") and r in self.live_runs() and self._film_of(r) != r.film:
+            self._film_failed = None
+            self.sync_sessions()
+        self.dirty = True
+
+    def _pass_looks_made(self):
+        for r in self.runs:
+            if r.making and r.making[2].done():
+                try:
+                    look = r.making[2].result()
+                except Exception as problem:
+                    self.state.passes[r.name]["film"]["on"] = False
+                    self.say("Film on %s: %s" % (r.name, problem), 10000)
+                    look = None
+                self._pass_film(r, look)
+                self._show_effects()
+
+    def _film_of(self, r):
+        """The film a pass is to be rendered on: the whole picture's goes before its own."""
+        return self.film or (r.want.film.path if r.want else None)
+
+    def _changing(self):
+        """The live passes whose images on screen are on another film than they will be."""
+        return [r for r in self.live_runs() if r.film != r.shown_film or r.film != self._film_of(r)]
+
+    def _pass_clean(self, r):
+        """Is this pass denoised on its own? Not when the whole picture is."""
+        e = self.state.passes[r.name].get("denoise")
+        return bool(e and e.get("on", True)) and not self.state.denoise and not self.denoiser.problem
+
+    def _cleans(self):
+        """Is anything on screen denoised?"""
+        return self.denoising() or any(self._pass_clean(r) for r in self._shown_runs())
+
+    def _shown_runs(self):
+        return [r for r in self.runs if r.images and self.state.pass_shown(r.name, self.shown_frame)]
+
     def _show_effects(self):
-        """The Film and Denoise layers, as things are."""
+        """The effects, as things are."""
         rows = self.effect_rows
         if not rows:
             return
         no_film, no_clean = self._no_film(), self.denoiser.problem
         for row, on, problem, about, tip in (
-                (rows["film"], bool(self._making or self.look.film), no_film,
-                 self.look.title if self.look.film else "Grain, halation, sharpness",
+                (rows["film"], bool(self._making or self.look.film), no_film, "On the whole picture",
                  "Renders the passes on a film stock. Its effects are added when a still is developed."),
-                (rows["denoise"], self.denoising(), no_clean, "Cleans render noise",
+                (rows["denoise"], self.denoising(), no_clean, "On the whole picture",
                  "Shows the picture denoised. Doesn't render again.")):
             row.on.blockSignals(True)
             row.on.setChecked(on)
@@ -695,7 +844,36 @@ class Window(QtWidgets.QMainWindow):
             row.on.update()
             row.on.setEnabled(not problem)
             row.set_about("Not available" if problem else about, "Not available: %s" % problem if problem else tip)
+        rows["film"].stock.setText(self.look.title if self.look.film else "Choose")
+        for r in self.runs:
+            for kind, over, problem in (("film", self._making or self.look.film, no_film), ("denoise", self.denoising(), no_clean)):
+                row, e = rows.get((r.name, kind)), self.state.passes[r.name].get(kind)
+                if not row or e is None:
+                    continue
+                layers._quiet(row.on, row.on.setChecked, e.get("on", True) and not problem)
+                row.on.update()
+                row.on.setEnabled(not problem)
+                row.set_about("Not available" if problem else "Waits: the whole picture has it" if over else "Only on " + r.name,
+                              "Not available: %s" % problem if problem else
+                              "%s for %s alone. Right-click to remove it." % (kind.capitalize(), r.name))
+                if row.stock:
+                    stock = self.films.stocks.get(e.get("film"))
+                    row.stock.setText(r.want.title if r.want else stock.title if stock else "Choose")
+        for row in rows.values():
+            row.track.update()
+            if row.stock:
+                row.stock.updateGeometry()
+        row = self._row(self.selected)
+        if isinstance(row, layers.EffectRow) and row.stock:
+            self.props.film.stock.setText(row.stock.text())
+            self.props.film.stock.updateGeometry()
+        self._mark_film()
         self.props.sync()
+
+    def _mark_film(self):
+        """A tint is approximate for a light in a pass on film."""
+        key = self.selected
+        self.props.comp.set_film(bool(self.look.film or (key and key[0] == "light" and self._run(key[1]).want)))
 
     def film_toggled(self, on):
         """The Film layer's tick: the last film, or the last view without one."""
@@ -790,19 +968,38 @@ class Window(QtWidgets.QMainWindow):
         self.dirty = True
 
     def _change_film(self):
-        """Every live pass on the new film at once, or back when its servers fail."""
-        if self.film == self.shown_film:
+        """Every live pass on its new film at once, or back when a server fails."""
+        live, waiting = self.live_runs(), self._changing()
+        if self.film == self.shown_film and not waiting:
+            self._film_failed = None
+            for r in live:         # another print, or the film of a pass that had none on screen
+                look = None if self.film else r.want
+                if r.look is not look:
+                    r.look, self.dirty = look, True
             return
-        live = self.live_runs()
         if self._film_failed:
             text, self._film_failed = self._film_failed, None
             print("Film: " + text, flush=True)
-            self._use_look(self.displays.look, self._look_json(self.displays.look))
-            self.say("Film: back to %s: %s" % (self.look.title, text), 15000)
-        elif all(r.next for r in live) and not self._late():
+            if self.film != self.shown_film:
+                self._use_look(self.displays.look, self._look_json(self.displays.look))
+                self.say("Film: back to %s: %s" % (self.look.title, text), 15000)
+            else:
+                for r in waiting:
+                    e = self.state.passes[r.name].get("film")
+                    if e and r.look:
+                        e.update(self._look_json(r.look), on=True)
+                    elif e:
+                        e["on"] = False
+                    r.making, r.want = None, r.look
+                self._save_timer.start(400)
+                self.sync_sessions()
+                self.say("Film on %s: not changed: %s" % (", ".join(r.name for r in waiting), text), 15000)
+        elif all(r.next for r in waiting) and all(r.film == self._film_of(r) for r in waiting) and not self._late():
             for r in live:
                 r.held = None
-                (r.images, r.msg, r.no_alpha), r.next = r.next, None
+                if r.next:
+                    (r.images, r.msg, r.no_alpha), r.next = r.next, None
+                r.shown_film, r.look = r.film, None if self.film else r.want
             self.shown_film, self.displays.look = self.film, self.look
             self.shown = {}
             self.dirty = True
@@ -897,7 +1094,8 @@ class Window(QtWidgets.QMainWindow):
         row = self._row(key)
         if isinstance(row, layers.CameraRow):
             return self.camera_menu(key[1])
-        if not isinstance(row, (layers.LayerRow, layers.PassRow)):
+        one = isinstance(row, layers.EffectRow) and row.target is not None
+        if not one and not isinstance(row, (layers.LayerRow, layers.PassRow)):
             return None
         menu = QtWidgets.QMenu(self)
         menu.setAttribute(QtCore.Qt.WA_DeleteOnClose)
@@ -908,12 +1106,18 @@ class Window(QtWidgets.QMainWindow):
             a.setChecked(bool(on))
             a.triggered.connect(lambda *_: go())
             return a
+        if one:
+            add("On", lambda: self.effect_switched(key[1], key[2], not row.on.isChecked()), row.on.isChecked())
+            add("Remove\tDel", lambda: self.remove_effect(key[1], key[2]))
+            return menu
         add("Solo\tS", lambda: self.toggle_solo(key), row.solo)
         if isinstance(row, layers.PassRow):
             menu.addSeparator()
             add("Begin at this frame\tAlt+[", lambda: self.trim(True, key))
             add("End at this frame\tAlt+]", lambda: self.trim(False, key))
             add("Whole shot", lambda: row.set_ends(None, None)).setEnabled(row.track.bounds != (None, None))
+            menu.addSeparator()
+            self._effect_menu(menu, [key[1]])
         if isinstance(row, layers.LayerRow):
             l = row.layer
             if l.parts:
@@ -950,12 +1154,14 @@ class Window(QtWidgets.QMainWindow):
         return menu
 
     def _row(self, key):
-        """Its key: ("light", pass, group[, part]), ("pass", name), ("camera", path) or ("effect", name)."""
+        """Its key: ("light", pass, group[, part]), ("pass", name), ("camera", path) or ("effect"[, pass], kind)."""
         if not key:
             return None
         if key[0] == "light":
             return self.rows.get(tuple(key[1:]))
-        return {"pass": self.pass_rows, "camera": self.camera_rows, "effect": self.effect_rows}[key[0]].get(key[1])
+        if key[0] == "effect":
+            return self.effect_rows.get(key[1] if len(key) == 2 else tuple(key[1:]))
+        return {"pass": self.pass_rows, "camera": self.camera_rows}[key[0]].get(key[1])
 
     def select(self, key):
         """Select a row, by its key; None, or what is gone: nothing. A light in a
@@ -967,7 +1173,11 @@ class Window(QtWidgets.QMainWindow):
         self.selected = key if row else None
         for other in self.layers.every() + ([] if self.layers.places else self.side.every()):
             other.select(other is row)
+        self._mark_film()
         self.props.show_row(row)
+        if isinstance(row, layers.EffectRow) and row.stock:
+            self.props.film.stock.setText(row.stock.text())
+            self.props.film.stock.updateGeometry()
         if isinstance(row, layers.CameraRow):
             self.props.camera.setVisible(key[1] == str(self.camera))      # the settings are of the one in view
             self.props.camera.refresh(self)
@@ -1193,7 +1403,7 @@ class Window(QtWidgets.QMainWindow):
             self.say("Not saved: frame %g isn't rendered in every pass yet" % self.frame, 8000)
             return None
         self.save_layer()
-        shown = [r for r in self.runs if r.images and self.state.pass_shown(r.name, self.shown_frame)]
+        shown = self._shown_runs()
         if not shown:
             self.say("Nothing to save yet", 5000)
             return None
@@ -1230,9 +1440,10 @@ class Window(QtWidgets.QMainWindow):
             return None
         self.saved, problem = [path], ""
         try:
-            if self.denoising():
+            if self._cleans():
+                picture = self.denoiser(rgb, self._guides()) if self.denoising() else self._over_clean(self._raw(0))
                 clean = os.path.splitext(path)[0] + ".denoised.exr"
-                comp.write_exr(clean, self.denoiser(rgb, self._guides()), alpha,
+                comp.write_exr(clean, picture, alpha,
                                dict(meta, denoised=True, denoisedFrom=os.path.abspath(path)), space)
                 self.saved.append(clean)
         except (OSError, RuntimeError) as e:
@@ -1270,7 +1481,7 @@ class Window(QtWidgets.QMainWindow):
         elif self._develop_wanted and not self._developing and not self._cleaning:
             if not self.displays.look.film:
                 self._develop_wanted = False
-            elif self.film == self.shown_film and not self._making and not self.dirty and not self._frame_wanted and all(
+            elif self.film == self.shown_film and not self._making and not self._changing() and not self.dirty and not self._frame_wanted and all(
                     r.msg and r.msg["converged"] and not r.session.pending and r.msg["editId"] >= r.session.edit
                     for r in self.live_runs()):
                 self._develop_wanted = False
@@ -1295,12 +1506,15 @@ class Window(QtWidgets.QMainWindow):
             # Every pass but the one at the bottom lies over another: its
             # domes light it but the camera doesn't see them.
             hide = i < len(live) - 1
-            text = passes.live_layer_text(self.stage, self.layer, self.groups, hide, self.camera, self.film,
+            film = self._film_of(r)
+            text = passes.live_layer_text(self.stage, self.layer, self.groups, hide, self.camera, film,
                                           self.live_prims)
-            structure = (tuple((g, tuple(p)) for g, p in self.groups), hide, self.film)
-            if r.film != self.film:
-                r.film, r.next = self.film, None
+            structure = (tuple((g, tuple(p)) for g, p in self.groups), hide, film)
+            if r.film != film:
+                r.film, r.next = film, None
             if r.session is None:
+                if self.film == self.shown_film:      # nothing on screen to wait for
+                    r.shown_film, r.look = film, None if self.film else r.want
                 # All cameras: the menu can go to another one without a new server.
                 mask = parts.pass_mask(self.stage, r.pdef["prims"]) if r.pdef["prims"] else []
                 r.session = session.Session(self.cfg, self.shot, r.name, mask, self.camera, self.frame,
@@ -1570,6 +1784,7 @@ class Window(QtWidgets.QMainWindow):
                 self._read(r)
         if self._making and self._making[2].done():
             self._look_made()
+        self._pass_looks_made()
         self._change_film()
         self._change_frame()
         if self.shown_frame != self.frame and not self._frame_wanted and not self._late() and not any(
@@ -1597,7 +1812,7 @@ class Window(QtWidgets.QMainWindow):
                 self.up = np.array([0, 0, 1.0] if hello.get("upAxis") == "Z" else [0, 1.0, 0])
         elif ev["state"] == "failed":
             print("%s: %s" % (r.name, ev["message"]), flush=True)
-            if self.film != self.shown_film:
+            if self.film != self.shown_film or r in self._changing():
                 self._film_failed = "%s: %s" % (r.name, ev["message"])
 
     def _read(self, r):
@@ -1616,7 +1831,7 @@ class Window(QtWidgets.QMainWindow):
             no_alpha = comp.opaque_background(color, ids)
         got = ({"color": color, "groups": groups, "ids": ids,
                 "guides": {g: images[g][..., :3] for g in guides}}, r.session.last_image, no_alpha)
-        if r.film != self.shown_film:
+        if r.film != r.shown_film:
             r.next = got      # not with the look on screen: _change_film
             return
         if any(self._behind(o, o.msg) for o in self.live_runs()):
@@ -1639,18 +1854,31 @@ class Window(QtWidgets.QMainWindow):
                     gains[key] = tuple(a * b for a, b in zip(gains[key], c["gain"]))
         return gains
 
-    def _stack(self, kind):
-        """[(rgb, alpha)] of the shown passes, front first, for one of VIEWS[:3]."""
+    def _layers(self, kind):
+        """[(pass, its linear image, alpha)] of the shown passes, front first, for one of VIEWS[:3]."""
         out = []
-        for r in self.runs:
-            if not r.images or not self.state.pass_shown(r.name, self.shown_frame):
-                continue
+        for r in self._shown_runs():
             color = r.images["color"]
-            if kind == 2:
-                rgb = color[..., :3]
-            else:
-                rgb = comp.reconstruct(r.images["groups"], self._gains(r, kind == 0))
-            out.append((rgb, color[..., 3]))
+            rgb = color[..., :3] if kind == 2 else comp.reconstruct(r.images["groups"], self._gains(r, kind == 0))
+            out.append((r, rgb, color[..., 3]))
+        return out
+
+    def _cover(self, r, alpha):
+        """Where a pass is on film: all of the one at the bottom, its black too."""
+        return alpha if r.structure and r.structure[1] else np.ones_like(alpha)
+
+    def _stack(self, kind):
+        """[(rgb, alpha)] of the shown passes, each with its own film, front first."""
+        out, screen = [], self.displays.look
+        for r, rgb, alpha in self._layers(kind):
+            if r.look:
+                # Kept: a change to another pass leaves it as it is.
+                key = (r.images, None if kind == 2 else self._gains(r, kind == 0), r.look, screen)
+                old = r.developed.get(kind)
+                if not old or old[0] is not key[0] or old[1] != key[1] or old[2] is not key[2] or old[3] is not key[3]:
+                    old = r.developed[kind] = key + (r.look.linear(rgb, self._cover(r, alpha), screen),)
+                rgb = old[4]
+            out.append((rgb, alpha))
         return out
 
     def _image(self, kind, cache):
@@ -1680,26 +1908,53 @@ class Window(QtWidgets.QMainWindow):
 
     def _guides(self):
         """Albedo and normals of the passes over each other, or None."""
-        shown = [r for r in self.runs if r.images and self.state.pass_shown(r.name, self.shown_frame)]
+        shown = self._shown_runs()
         if not shown or not all(r.images["guides"] for r in shown):
             return None
         return {g: comp.over([(r.images["guides"][g], r.images["color"][..., 3]) for r in shown])[0]
                 for g in shown[0].images["guides"]}
 
     def _denoise(self, images, guides):
-        """In the denoiser's thread. images: {view: picture}; the same picture only once."""
+        """In the denoiser's thread. images: {view: picture, or a list of _raw's}; the same one only once."""
         t, done = time.perf_counter(), {}
         for img in images.values():
             if id(img) not in done:
-                done[id(img)] = self.denoiser(img, guides)
+                done[id(img)] = self._over_clean(img) if isinstance(img, list) else self.denoiser(img, guides)
         return {k: done[id(img)] for k, img in images.items()}, 1000 * (time.perf_counter() - t)
+
+    def _raw(self, kind):
+        """The shown passes with what is still to be done to each: (rgb, alpha, cover, denoise it, guides, film, screen)."""
+        return [(rgb, alpha, self._cover(r, alpha), self._pass_clean(r), r.images["guides"] or None, r.look, self.displays.look)
+                for r, rgb, alpha in self._layers(kind)]
+
+    def _over_clean(self, raw):
+        """The passes over each other, those that want it denoised: before their film, which is what the noise is in."""
+        stack = []
+        for rgb, alpha, cover, clean, guides, look, screen in raw:
+            if clean:
+                rgb = self.denoiser(rgb, guides)
+            stack.append((look.linear(rgb, cover, screen) if look else rgb, alpha))
+        return comp.over(stack)[0]
+
+    def _looks_now(self):
+        """What a picture was made for: with a film on one pass also the view."""
+        own = tuple(r.look for r in self.runs)
+        return (self.shown_film, own, self.displays.look if any(own) else None)
 
     def _clean(self, cache):
         """Denoise the views on screen; _show_clean draws them."""
-        images = {i: self._image(i, cache) for i in self._pictures()}
+        if self.denoising():
+            images = {i: self._image(i, cache) for i in self._pictures()}
+        else:
+            raw, same = {}, not self.state.is_adjusted() and not self.carry      # then comp and unadjusted are one picture
+            for i in self._pictures():
+                k = 1 if i == 0 and same else i
+                if k not in raw:
+                    raw[k] = self._raw(k) or None
+            images = {i: raw[1 if i == 0 and same else i] for i in self._pictures()}
         if any(img is None for img in images.values()):
             return
-        self._clean_next = (images, self._guides(), cache, self.shown_film)
+        self._clean_next = (images, self._guides() if self.denoising() else None, cache, self._looks_now())
         self._start_clean()
 
     def _start_clean(self):
@@ -1726,7 +1981,7 @@ class Window(QtWidgets.QMainWindow):
             self.dirty = True       # as rendered, then
             return
         # Not when it was switched off, or the look on screen is for another film by now.
-        if self.denoising() and film == self.shown_film and self._draw(cache, False, clean):
+        if self._cleans() and film == self._looks_now() and self._draw(cache, False, clean):
             if self.displays.look.approximate:
                 self._exact.start()
         self._start_clean()
@@ -1742,7 +1997,7 @@ class Window(QtWidgets.QMainWindow):
             for r in self.live_runs() for t in [c["targets"].get(r.name, 0)])]
         self._drawn += 1
         self.still = None
-        if self.denoising() and self._pictures():
+        if self._cleans() and self._pictures():
             self._clean({})
             self.comp_ms = 1000 * (time.perf_counter() - t0)
         elif self._draw({}, False):
@@ -1803,6 +2058,10 @@ class Window(QtWidgets.QMainWindow):
             bits.append("Develops when the passes are done")
         if self._making or self.film != self.shown_film:
             bits.append("Changing to %s\u2026" % (self._making[0].title if self._making else self.look.title))
+        else:
+            one = [r.name for r in self.runs if r.making or r in self._changing()]
+            if one:
+                bits.append("Changing the film of %s\u2026" % ", ".join(one))
         states = []
         for r in self.runs:
             s, text = r.session, "off"
@@ -1831,7 +2090,7 @@ class Window(QtWidgets.QMainWindow):
                 ("Frame", "%g" % self.frame if self.frame is not None else None),
                 ("Edit to image", "%.0f ms" % self.last_ms if self.last_ms is not None else None),
                 ("Comp", "%.0f ms" % self.comp_ms if self.comp_ms is not None else None),
-                ("Denoise", "off" if not self.denoising() else
+                ("Denoise", "off" if not self._cleans() else
                  "%.0f ms (%s)" % (self.denoise_ms, self.denoiser.on) if self.denoise_ms is not None else None)):
             self._set_text(self.facts[name], text or "\u2013")
         if self.selected and self.selected[0] == "pass":
@@ -1993,6 +2252,8 @@ class Window(QtWidgets.QMainWindow):
             self.step_frame(-n if k == QtCore.Qt.Key_Left else n)
         elif k in (QtCore.Qt.Key_Home, QtCore.Qt.Key_End):
             self.step_frame(-1e9 if k == QtCore.Qt.Key_Home else 1e9)
+        elif k == QtCore.Qt.Key_Delete and self._effect_target():
+            self.remove_effect(self.selected[1], self.selected[2])
         elif k == QtCore.Qt.Key_Space:
             self.play()
         elif k in (QtCore.Qt.Key_B, QtCore.Qt.Key_N):

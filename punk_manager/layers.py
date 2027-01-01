@@ -1,8 +1,8 @@
 """The rows of the layers (ARCHITECTURE.md 4.13, 4.14).
 
 Render layers are in the timeline: each opens to its lights, a light to groups of
-values, a group to the values. Cameras and effects are in the list at the left,
-with two lines each, or in the timeline too when that list is hidden.
+values, a group to the values. Effects are there too, above what they change. Cameras
+are in the list at the left, or in the timeline when that is hidden.
 """
 from . import passes, theme, timeline
 from .theme import QtCore, QtGui, QtWidgets, Qt
@@ -97,8 +97,8 @@ class Line(QtWidgets.QWidget):
 
     def paint_line(self, selected, layer):
         p = QtGui.QPainter(self)
-        p.fillRect(self.rect(), theme.color("tl-selected" if selected else "tl-row" if layer else "tl-panel"))
-        p.fillRect(0, self.height() - 1, self.width(), 1, theme.color("tl-line"))
+        p.fillRect(self.rect(), theme.color("selected" if selected else "chrome" if layer else "row-nested"))
+        p.fillRect(0, self.height() - 1, self.width(), 1, theme.color("line"))
         theme.draw_focus(p, self)
 
 
@@ -144,10 +144,12 @@ class Row(Line):
             self.solo_button = theme.IconButton("ui/solo-off", "ui/solo-on", (18, 22))
             _keep_room(self.solo_button, solos)
             self.solo_button.clicked.connect(lambda on: self.set_solo(on))
-            number = theme.label("" if number is None else "%d" % number, "tlHead")
+            number = theme.label("" if number is None else str(number), "tlHead")
             number.setAlignment(Qt.AlignCenter)
             box = self.columns(span, depth, (self.on, self.solo_button, Label(label), number), folds, is_open,
                                label if bar else None, trims)
+            self.track.lit = self.on.isChecked
+            self.on.toggled.connect(lambda _: self.track.update())
             box.addWidget(self.icon)
             box.addWidget(self.name)
             box.addWidget(self.desc, 1)
@@ -338,6 +340,30 @@ class CameraRow(Row):
                          label=theme.LABELS[7], folds=True, is_open=is_open)
 
 
+class EffectRow(Row):
+    """An effect: on the render layer right under it (name), or on the whole picture (name: None)."""
+
+    switched = QtCore.Signal(object, str, bool)      # name, kind, on
+
+    def __init__(self, win, kind, name, span, label, bounds=(None, None)):
+        self.kind, self.target = kind, name
+        self.stock = None
+        if kind == "film":
+            self.stock = theme.MenuButton("", "tl-value", 200)
+            self.stock.setFixedHeight(20)
+            menu = QtWidgets.QMenu(self.stock)
+            menu.aboutToShow.connect(lambda: win.fill_film_menu(menu, name))
+            self.stock.setMenu(menu)
+            theme.describe(self.stock, "Film stock", "The film it is rendered on, and the print it is shown on.")
+        key = ("effect", kind) if name is None else ("effect", name, kind)
+        super().__init__(key, kind.capitalize(), "layers/effect", span, self.stock, label=label,
+                         number=None if name is None else "\u2193")
+        self.words = "%s %s" % (kind, name or "")
+        self.track.bounds = bounds
+        theme.describe(self.on, "On", "Off: the effect is left out, and its settings are kept.")
+        self.on.toggled.connect(lambda v: self.switched.emit(name, kind, v))
+
+
 class GroupRow(Line):
     """Values that belong together, such as Transform."""
 
@@ -345,6 +371,7 @@ class GroupRow(Line):
         super().__init__()
         self.key, self.text = key, text
         box = self.columns(span, depth, folds=True, is_open=is_open)
+        self.track.ground = "row-nested"
         box.addWidget(theme.label(text, "tlText"), 1)
         theme.describe(self, text, "A click on the arrow shows the values. Its diamonds are the keys of all of them.")
 
@@ -370,6 +397,7 @@ class ValueRow(Line):
         for w in (self.diamond, theme.Picture("parameters/" + icon)):
             box.addWidget(w)
         box.addWidget(theme.label(text, "tlText"), 1)
+        self.track.ground = "row-nested"
         self.numbers, self.swatch = [], None
         if name == "color":
             self.swatch = theme.Swatch()
@@ -466,7 +494,7 @@ class Rest(QtWidgets.QWidget):
         box.addWidget(timeline.Track(span), 1)
 
     def paintEvent(self, _e):
-        QtGui.QPainter(self).fillRect(self.rect(), theme.color("tl-panel"))
+        QtGui.QPainter(self).fillRect(self.rect(), theme.color("chrome"))
 
 
 class LayerList(theme.Scroll):
@@ -475,9 +503,9 @@ class LayerList(theme.Scroll):
     def __init__(self, win, span=None):
         super().__init__()
         self.win, self.span, self.filter = win, span, ""
-        self.places = span is None      # it has the cameras and effects
+        self.places = span is None      # it has the cameras
         self.closed = set()             # group titles of the list at the left
-        self.rows, self.pass_rows, self.camera_rows, self.effect_rows = {}, {}, {}, {}
+        self.rows, self.pass_rows, self.camera_rows, self.effect_rows = {}, {}, {}, {}      # effects: by kind, or (pass, kind)
         self.items = []                 # timeline: (row, the rows it is in, {path: settings, None: all})
         self.box = QtWidgets.QWidget()
         self.box.setObjectName("timelineRows" if span else "plain")
@@ -535,6 +563,8 @@ class LayerList(theme.Scroll):
         if self.span:
             if win.state.opened is None:      # the first time: the render layers, when that isn't too much
                 win.state.opened = {("pass", r.name) for r in win.runs} if len(win.groups) <= 6 else set()
+            for kind in ("film", "denoise"):
+                self._add_effect(kind, None, theme.LABELS[10])
             for i, r in enumerate(win.runs):
                 self._fill_pass(r, i + 1)
         if self.places:
@@ -549,12 +579,27 @@ class LayerList(theme.Scroll):
         self.box.setUpdatesEnabled(True)
         QtCore.QTimer.singleShot(0, lambda: self.verticalScrollBar().setValue(old))
 
+    def _add_effect(self, kind, name, label, bounds=(None, None)):
+        row = self._add(self.effect_rows, kind if name is None else (name, kind),
+                        EffectRow(self.win, kind, name, self.span, label, bounds))
+        row.switched.connect(self.win.effect_switched)
+        return row
+
     def _fill_pass(self, r, number):
         win, span, n = self.win, self.span, r.name
         is_open = self.is_open(("pass", n)) or bool(self.filter)
         layers = win.state.sets[n]
-        row = self._add(self.pass_rows, n, PassRow(r, win.state.passes.setdefault(n, {}), span, number, is_open),
+        state = win.state.passes.setdefault(n, {})
+        effects = [self._add_effect(kind, n, theme.LABELS[(number - 1) % len(theme.LABELS)], (state.get("in"), state.get("out")))
+                   for kind in ("film", "denoise") if kind in state]
+        row = self._add(self.pass_rows, n, PassRow(r, state, span, number, is_open),
                         holds={p: None for l in layers.values() for p in l.lights})
+
+        def trimmed():
+            for e in effects:
+                e.track.bounds = row.track.bounds
+                e.track.update()
+        row.changed.connect(trimmed)
         row.live.connect(win._pass_toggled)
         for i, (g, l) in enumerate(layers.items() if is_open else ()):
             key, label = ("light", n, g), theme.LABELS[i % len(theme.LABELS)]
@@ -585,7 +630,7 @@ class LayerList(theme.Scroll):
             self._line(ValueRow(win, path, name, self.span, depth + 1), within + (group,), {path: [name]})
 
     def _fill_places(self):
-        """Cameras and effects."""
+        """The cameras."""
         win, span, number = self.win, self.span, len(self.win.runs)
 
         def head(title, count):
@@ -604,13 +649,6 @@ class LayerList(theme.Scroll):
             if is_open:
                 for title, names in (("Lens", ("focus",)), ("Transform", PLACE)):
                     self._fill_values(("camera", path, title), title, path, names, (row,), 1)
-        show = head("Effects", 2)
-        for key, name in (("film", "Film"), ("denoise", "Denoise")):
-            number += 1
-            row = self._add(self.effect_rows, key, Row(("effect", key), name, "layers/effect", span, number=number, label=theme.LABELS[10]))
-            row.setVisible(show)
-        self.effect_rows["film"].on.toggled.connect(win.film_toggled)
-        self.effect_rows["denoise"].on.toggled.connect(win.set_denoise)
 
     def _fold(self, title, is_open):
         (self.closed.discard if is_open else self.closed.add)(title)
@@ -665,7 +703,7 @@ class LayerList(theme.Scroll):
         """Hide what the search leaves out. What a found row is in stays, and so does all that is in it."""
         if not self.span or not self.filter:
             return
-        text = lambda row: (row.name.text() if isinstance(row, Row) else row.text).lower()
+        text = lambda row: (getattr(row, "words", None) or (row.name.text() if isinstance(row, Row) else row.text)).lower()
         found = {row for row, _, _ in self.items if self.filter in text(row)}
         keep = {w for row, within, _ in self.items if row in found for w in within}
         for row, within, _ in self.items:

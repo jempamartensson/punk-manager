@@ -58,6 +58,7 @@ class Look:
 
     def __init__(self, config, source, display, view, table=True):
         self.display, self.view, self.title = display, view, view
+        self._config, self._source, self._undo = config, source, None
         p = config.getProcessor(ocio.DisplayViewTransform(source, display, view))
         self._exact = p.getOptimizedCPUProcessor(ocio.BIT_DEPTH_F32, ocio.BIT_DEPTH_UINT8, ocio.OPTIMIZATION_DEFAULT)
         self._table = None
@@ -92,6 +93,21 @@ class Look:
         return _apply(self._exact if exact or not self._table else self._table, rgb, 2.0 ** exposure, True)
 
 
+    def undo(self, code):
+        """Images that this view shows as these sRGB values (0 to 1, N x 1 x 3)."""
+        if self._undo is None:
+            steps = [ocio.DisplayViewTransform(src=self._source, display=self.display, view=self.view,
+                                               direction=ocio.TRANSFORM_DIR_INVERSE)]
+            srgb = self._config.getColorSpace("sRGB - Display")
+            mine = self._config.getDisplayViewColorSpaceName(self.display, self.view)
+            mine = self._config.getColorSpace(self.display if mine in ("", "<USE_DISPLAY_NAME>") else mine)
+            if srgb and mine and mine.getName() != srgb.getName():      # the same colours on another display
+                steps.insert(0, ocio.ColorSpaceTransform(srgb.getName(), mine.getName()))
+            self._undo = self._config.getProcessor(ocio.GroupTransform(steps)).getOptimizedCPUProcessor(
+                ocio.BIT_DEPTH_F32, ocio.BIT_DEPTH_F32, ocio.OPTIMIZATION_DEFAULT)
+        return np.maximum(_apply(self._undo, code, 1.0, False), 0.0)
+
+
 class PlainLook:
     """sRGB without tone mapping, for when there is no OpenColorIO."""
     display, view, title, approximate, film = "sRGB", PLAIN, PLAIN, False, None
@@ -101,6 +117,9 @@ class PlainLook:
 
     def rgb8(self, rgb, exposure=0.0, exact=True):
         return comp.to_display(rgb, exposure, self.space)
+
+    def undo(self, code):
+        return comp.from_display(code, self.space)
 
 
 class Displays:
