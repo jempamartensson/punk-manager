@@ -450,6 +450,8 @@ class Window(QtWidgets.QMainWindow):
         self.exp_spin = theme.Number(signed=True)
         self.exp_spin.valueChanged.connect(self._set_exposure)
         bar.addWidget(self.exp_spin)
+        bar.addSpacing(8)
+        bar.addWidget(theme.Picture("parameters/view-colours"))
         self.look_button = theme.MenuButton("", "text-muted")
         self.look_menu = QtWidgets.QMenu(self)
         self.look_button.setMenu(self.look_menu)

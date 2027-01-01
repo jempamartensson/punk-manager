@@ -324,7 +324,7 @@ class LightEditor(Group):
             number("translate", "Position " + axis, "position-" + axis.lower(), "Inside the light's parent.",
                    N(**NUMBERS["translate"]), S(-10, 10, 0.0, 0.1, True, 3))
         for axis in "XYZ":
-            number("rotate", "Rotation " + axis, "rotation", "Degrees about %s, inside the light's parent." % axis,
+            number("rotate", "Rotation " + axis, "rotation-" + axis.lower(), "Degrees about %s, inside the light's parent." % axis,
                    N(**NUMBERS["rotate"]), S(-180, 180, 0.0, 1.0, True))
         self.color = ColorParam("Colour", "parameters/colour", T["color"] + " Renders again.")
         self.color.swatch.clicked.connect(lambda *_: self.window().pick_color(self.path))
@@ -417,9 +417,9 @@ class CameraEditor(Group):
         self.focus_row.edited.connect(lambda v: self.edit.emit("focus", v))
         self.focus_row.dragging.connect(self.dragging)
         self.focus_row.key.connect(lambda: self.key.emit("focus"))
-        self.move = TickParam("Move with view", "layers/camera", "Moving the view moves the shot's camera, saved in the lighting "
-                              "layer. The picture then has a red border.")
-        self.hold = TickParam("Hold view", "layers/camera", "The mouse doesn't move the view away from the camera.")
+        self.move = TickParam("Move with view", "parameters/move-with-view", "Moving the view moves the shot's camera, saved in the "
+                              "lighting layer. The picture then has a red border.")
+        self.hold = TickParam("Hold view", "parameters/hold-view", "The mouse doesn't move the view away from the camera.")
         self.add(Section("Lens", [self.dof_row, self.focus_row]), Section("View", [self.move, self.hold]))
 
     def refresh(self, win):

@@ -11,6 +11,9 @@ LIGHTS = {"RectLight": ("Rect light", "rect-light"), "DistantLight": ("Distant l
           "DomeLight": ("Dome light", "dome-light"), "DomeLight_1": ("Dome light", "dome-light"),
           "SphereLight": ("Sphere light", "sphere-light"), "DiskLight": ("Disk light", "disk-light"),
           "CylinderLight": ("Cylinder light", "cylinder-light")}
+PART_ICONS = {"Diffuse": "layers/part-diffuse", "Specular": "layers/part-specular", "Refraction": "layers/part-refraction",
+              "Volume": "layers/part-volume", "Seen directly": "layers/part-direct"}      # comp.PARTS
+EFFECT_ICONS = {"film": "layers/film", "denoise": "parameters/denoise-strength"}
 # How each number is dragged and written, here and in Properties.
 NUMBERS = {"exposure": dict(low=-30, high=30, signed=True), "intensity": dict(low=0, high=1e9, decimals=3, ratio=True),
            "temperature": dict(low=1000, high=10000, per_pixel=20, decimals=0, suffix=" K"),
@@ -36,7 +39,7 @@ def light_about(stage, lights):
     prim = stage.GetPrimAtPath(lights[0])
     kind, icon = LIGHTS.get(str(prim.GetTypeName()), ("Light", "rect-light"))
     if len(lights) > 1:
-        kind = "%d lights" % len(lights)
+        kind, icon = "%d lights" % len(lights), "light-group"
     else:
         v = passes.light_values(stage, lights[0])
         if v.get("useTemperature") and v.get("temperature"):
@@ -356,7 +359,7 @@ class EffectRow(Row):
             self.stock.setMenu(menu)
             theme.describe(self.stock, "Film stock", "The film it is rendered on, and the print it is shown on.")
         key = ("effect", kind) if name is None else ("effect", name, kind)
-        super().__init__(key, kind.capitalize(), "layers/effect", span, self.stock, label=label,
+        super().__init__(key, kind.capitalize(), EFFECT_ICONS[kind], span, self.stock, label=label,
                          number=None if name is None else "\u2193")
         self.words = "%s %s" % (kind, name or "")
         self.track.bounds = bounds
@@ -608,7 +611,7 @@ class LayerList(theme.Scroll):
             if not self.is_open(key):
                 continue
             for pname, part in (l.parts.items() if l.split else ()):
-                self._add(self.rows, (n, g, pname), LayerRow(part, key + (pname,), light.icon.name, span, label),
+                self._add(self.rows, (n, g, pname), LayerRow(part, key + (pname,), PART_ICONS[pname], span, label),
                           (row, light)).set_about("Part of " + g)
             for path in l.lights:
                 one = len(l.lights) == 1
