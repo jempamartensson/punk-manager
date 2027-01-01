@@ -148,12 +148,12 @@ def window_checks():
     first = picture()
     ed = win.props.light
     KEY, RIM, DOME = ("/World/Lights/" + n for n in ("Key", "Rim", "Dome"))
-    win.select("Dome")
+    win.select(("light", win.runs[0].name, "Dome"))
     check(ed.path == DOME and "translate" not in ed.values and ed.rows["width"][0].isHidden(),
           "a dome has a rotation, no position or size")
-    win.select("Rim")
+    win.select(("light", win.runs[0].name, "Rim"))
     check(ed.path == RIM and not ed.rows["angle"][0].isHidden(), "a distant light has an angle")
-    win.select("Key")
+    win.select(("light", win.runs[0].name, "Key"))
     check(near(ed.values["translate"], (-6, 8, 6)) and near(ed.values["rotate"], (-45, -40, 0)), "the key light's place is shown")
     last, texts = first, [layer.ExportToString()]
     for name, i, value in (("exposure", 0, 1.0), ("intensity", 0, 60.0), ("temperature", 0, 3000), ("width", 0, 1.0),
@@ -217,7 +217,7 @@ def window_checks():
     Sdf.AttributeSpec(spec, "inputs:exposure", Sdf.ValueTypeNames.Float).default = 3.0
     time.sleep(0.02)
     other.Export(lp)
-    win.select("Rim")
+    win.select(("light", win.runs[0].name, "Rim"))
     check(spin(lambda: near(ed.values["exposure"], 3.0), 5), "a change to the file by others shows in the panel")
     ed.numbers["exposure"][0].setValue(1.0)
     win.close()

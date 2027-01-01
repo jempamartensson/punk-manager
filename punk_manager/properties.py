@@ -6,20 +6,8 @@ in Sections; a closed section shows its values.
 import re
 
 from . import layers, passes, theme
-from .theme import QtCore, QtGui, QtWidgets, Qt
-
-
-def srgb(v, back=False):
-    """Linear to sRGB for a colour on screen, or back."""
-    if back:
-        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
-    return 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
-
-
-def _quiet(w, go, v):
-    w.blockSignals(True)
-    go(v)
-    w.blockSignals(False)
+from .layers import NUMBERS, _quiet
+from .theme import QtCore, QtGui, QtWidgets, Qt, srgb
 
 
 class Param(QtWidgets.QWidget):
@@ -256,9 +244,10 @@ class CompEditor(Group):
         self.spin = self.exposure.spin
         self.exposure.edited.connect(lambda v: self.row.set_stops(v))
         self.tint = ColorParam("Tint", "parameters/tint", "", keys=False)
-        self.tint.swatch.clicked.connect(lambda *_: self.pick())
+        self.tint.swatch.clicked.connect(lambda *_: self.row.pick_tint())
         self.to_light = theme.button("To light")
-        theme.describe(self.to_light, "To light", "Moves this exposure and tint onto the light itself. Renders again.")
+        theme.describe(self.to_light, "To light", "Moves this exposure and tint onto the light itself. The other render layers get the opposite, "
+                       "so the picture stays as it is. Renders again.")
         self.split = theme.button("Split")
         self.split.setCheckable(True)
         theme.describe(self.split, "Split into parts", "Diffuse, specular, refraction, volume and what is seen directly "
@@ -289,12 +278,6 @@ class CompEditor(Group):
         _quiet(self.split, self.split.setChecked, l.split)
         self.reset.setEnabled(l.adjusted())
         self.update_shown()
-
-    def pick(self):
-        t = self.row.layer.tint
-        c = QtWidgets.QColorDialog.getColor(QtGui.QColor.fromRgbF(*[min(1.0, v) for v in t]), self, "Tint")
-        if c.isValid():
-            self.row.set_tint((c.redF(), c.greenF(), c.blueF()))
 
 
 class LightEditor(Group):
@@ -327,24 +310,24 @@ class LightEditor(Group):
             self.numbers.setdefault(name, []).append(spin)
             self.rows.setdefault(name, []).append(p)
         T = self.TIPS
-        number("exposure", "Exposure", "exposure", T["exposure"], N(-30, 30, signed=True), S(-10, 10, 0.0, 0.1, grow=True))
-        number("intensity", "Intensity", "intensity", T["intensity"], N(0, 1e9, decimals=3, ratio=True), S(0, 100, 1.0, 1.0, True))
+        number("exposure", "Exposure", "exposure", T["exposure"], N(**NUMBERS["exposure"]), S(-10, 10, 0.0, 0.1, grow=True))
+        number("intensity", "Intensity", "intensity", T["intensity"], N(**NUMBERS["intensity"]), S(0, 100, 1.0, 1.0, True))
         self.use_temperature = theme.tick()
-        number("temperature", "Temperature", "temperature", T["temperature"], N(1000, 10000, 20, 0, " K"),
+        number("temperature", "Temperature", "temperature", T["temperature"], N(**NUMBERS["temperature"]),
                S(1000, 10000, 6500, 100, decimals=0), [self.use_temperature])
         theme.describe(self.use_temperature, "Use the temperature", "Off: only the colour counts. Renders again.")
         for name in ("width", "height", "radius", "length"):
-            number(name, name.capitalize(), name, T[name], N(0, 1e9, decimals=3, ratio=True),
+            number(name, name.capitalize(), name, T[name], N(**NUMBERS[name]),
                    S(0, 10, 0.5 if name == "radius" else 1.0, 0.1, True, 3))
-        number("angle", "Angle", "angle", T["angle"], N(0, 360, 0.05, 2, "\u00b0"), S(0, 10, 0.53, 0.1, True))
+        number("angle", "Angle", "angle", T["angle"], N(**NUMBERS["angle"]), S(0, 10, 0.53, 0.1, True))
         for i, axis in enumerate("XYZ"):
             number("translate", "Position " + axis, "position-" + axis.lower(), "Inside the light's parent.",
-                   N(-1e9, 1e9, 0.01, 3), S(-10, 10, 0.0, 0.1, True, 3))
+                   N(**NUMBERS["translate"]), S(-10, 10, 0.0, 0.1, True, 3))
         for axis in "XYZ":
             number("rotate", "Rotation " + axis, "rotation", "Degrees about %s, inside the light's parent." % axis,
-                   N(-36000, 36000, 0.5, 2, "\u00b0"), S(-180, 180, 0.0, 1.0, True))
+                   N(**NUMBERS["rotate"]), S(-180, 180, 0.0, 1.0, True))
         self.color = ColorParam("Colour", "parameters/colour", T["color"] + " Renders again.")
-        self.color.swatch.clicked.connect(self._pick)
+        self.color.swatch.clicked.connect(lambda *_: self.window().pick_color(self.path))
         self.normalize = TickParam("Normalise", "parameters/normalise", T["normalize"] + " Renders again.", True)
         for name, p in (("color", self.color), ("normalize", self.normalize)):
             self.rows[name] = [p]
@@ -407,29 +390,10 @@ class LightEditor(Group):
 
     def _number(self, name):
         if name in ("translate", "rotate"):
-            # The others as they are on the stage: the numbers shown are rounded.
-            now, value = self.values[name], []
-            for s, x in zip(self.numbers[name], now):
-                value.append(s.value() if abs(s.value() - x) > 0.51 * 10.0 ** -s.decimals() else x)
-            value = tuple(value)
+            value = theme.near(self.numbers[name], self.values[name])
         else:
             value = self.numbers[name][0].value()
         self.edit.emit(self.path, name, value)
-
-    def _pick(self, *_):
-        """The colour, live while the dialog is open. A colour over 1 keeps its strength."""
-        was, path = tuple(self.values["color"]), self.path
-        k = max(1.0, *was)
-        d = QtWidgets.QColorDialog(QtGui.QColor.fromRgbF(*[srgb(max(0.0, v) / k) for v in was]), self)
-        d.setWindowTitle("Colour of " + path.rsplit("/", 1)[-1])
-        d.setOption(QtWidgets.QColorDialog.DontUseNativeDialog)
-        d.currentColorChanged.connect(lambda c: self.edit.emit(
-            path, "color", tuple(k * srgb(v, True) for v in (c.redF(), c.greenF(), c.blueF()))))
-        self.editing.emit(True)
-        if not (d.exec() if hasattr(d, "exec") else d.exec_()):
-            self.edit.emit(path, "color", was)
-        self.editing.emit(False)
-        d.deleteLater()
 
 
 class CameraEditor(Group):
@@ -445,7 +409,7 @@ class CameraEditor(Group):
         self.dof_row = TickParam("Depth of field", "parameters/depth-of-field", "")
         self.dof = self.dof_row.tick
         self.dof.toggled.connect(lambda v: self.edit.emit("dof", v))
-        self.focus = theme.Number(0.001, 1e9, 0.01, 3, ratio=True)
+        self.focus = theme.Number(**NUMBERS["focus"])
         self.focus.setSpecialValueText("\u2013")     # at the lowest: the camera has none
         self.focus_row = NumberParam("Focus", "parameters/focus",
                                      "How far from the camera the picture is sharp, in scene units. Renders again.",
@@ -593,7 +557,8 @@ class Properties(QtWidgets.QWidget):
         """The header and the comp settings, after a change to the selected row."""
         row = self.row
         self.title.setText(row.name.text() if row is not None else "Nothing selected")
-        self.about.setText(row.desc.text() if row is not None else "Click a layer to see its settings")
+        self.about.setText("Click a layer to see its settings" if row is None else row.desc.text() + (
+            ", in " + row.key[1] if isinstance(row, layers.LayerRow) else ""))
         if row is not None:
             self.icon.set_icon(row.icon.name)
         self.comp.sync()

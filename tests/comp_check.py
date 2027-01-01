@@ -145,9 +145,10 @@ try:
                 means[g] = means.get(g, 0.0) + float(v.mean())
         domes = {g for g, paths in win.groups for p in paths if stage.GetPrimAtPath(p).GetTypeName() == "DomeLight"}
         group = a.group or max((g for g in means if g != comp.OTHER and g not in domes), key=lambda g: means[g])
-        row = win.rows[group]
+        rows = [win.rows[r.name, group] for r in win.runs]      # the same in every pass
         t0 = time.perf_counter()
-        row.spin.setValue(1.0)
+        for row in rows:
+            row.spin.setValue(1.0)
         win.recompute()
         ms = 1000 * (time.perf_counter() - t0)
         adjusted = image(0)
@@ -159,7 +160,7 @@ try:
         shot("4_wipe")
         win._set_wipe(0)
 
-        win.to_light(group)
+        win.to_light(win.runs[0].name, group)
         jumps = []
         t = time.time()
 
@@ -177,7 +178,7 @@ try:
         check(rel < 0.02, "comp +1 stop equals the render after To light: mean block difference %.2g%% of the mean" % (100 * rel))
         worst = max(jumps) / max(float(adjusted.mean()), 1e-6)
         check(worst < 0.05, "no jump while it arrived: the comp's brightness stayed within %.1f%% of the adjusted image's" % (100 * worst))
-        check(row.layer.stops == 0.0, "the group's comp exposure is back at 0")
+        check([r.layer.stops for r in rows] == [0.0] * len(rows), "the group's comp exposure is back at 0 in every pass")
         shot("5_to_light")
 
         # 3. passes in and out
@@ -197,7 +198,8 @@ try:
         group = a.group or win.groups[0][0]
         whole = {r.name: r.images["groups"][group].copy() for r in win.live_runs()}
         before = image(0)
-        win.split_group(group, not win.state.layers[group].split)
+        for p in win.runs:
+            win.split_group(p.name, group, True)
         keys = [(group, p) for p, _ in comp.PARTS]
         check(np.array_equal(image(0), before), "splitting %s keeps the picture until the parts arrive" % group)
 
@@ -214,29 +216,30 @@ try:
         d = float(np.abs(image(1) - image(2)).max())
         check(d < 2e-3 * max(peak, 1.0), "the comp with a split light still equals the beauty: max |difference| %.2g" % d)
         same = image(0)
-        row = win.rows[group, "Diffuse"]
+        r = win.live_runs()[0]
+        row = win.rows[r.name, group, "Diffuse"]
         row.spin.setValue(1.0)
         # Only where the front pass is alone is the answer one image; check the sum directly.
-        r = win.live_runs()[0]
         want = comp.reconstruct(r.images["groups"], {}) + r.images["groups"][group, "Diffuse"]
-        got = comp.reconstruct(r.images["groups"], win.state.gains())
+        got = comp.reconstruct(r.images["groups"], win.state.gains(r.name))
         check(np.abs(got - want).max() < 1e-4, "+1 stop on its diffuse adds the diffuse once more")
         check(float(np.abs(image(0) - same).mean()) > 1e-4, "and the picture changes")
         shot("7_split")
         row.spin.setValue(0.0)
-        win.toggle_solo((group, "Diffuse"))
-        got = comp.reconstruct(r.images["groups"], win.state.gains())
+        win.toggle_solo(row.key)
+        got = comp.reconstruct(r.images["groups"], win.state.gains(r.name))
         check(np.array_equal(got, r.images["groups"][group, "Diffuse"]), "solo on a part leaves only that part")
         shot("8_solo_part")
-        win.toggle_solo((group, "Diffuse"))
-        win.split_group(group, not win.state.layers[group].split)
+        win.toggle_solo(row.key)
+        for p in win.runs:
+            win.split_group(p.name, group, False)
         check(spin(until=lambda: converged() and all(group in r.images["groups"] for r in win.live_runs())),
               "joined again")
 
     if "save" in a.checks:
         import OpenImageIO as oiio
         from punk_manager import exrmeta
-        win.rows[a.group or win.groups[0][0]].spin.setValue(0.5)
+        win.rows[win.runs[0].name, a.group or win.groups[0][0]].spin.setValue(0.5)
         path = os.path.join(os.path.dirname(os.path.abspath(a.shot)), "comp_check.%d.exr" % os.getpid())
         try:
             check(win.save_comp(path) == path, "saved an EXR")
@@ -287,7 +290,7 @@ try:
             check(np.array_equal(image(0), want), "the linear comp doesn't depend on the view")
             m = exrmeta.read(path)
             check([p["name"] for p in m["passes"]] == [r.name for r in win.live_runs()]
-                  and m["comp"]["layers"], "it holds the passes and the comp settings")
+                  and m["comp"]["passLayers"][win.runs[0].name], "it holds the passes and the comp settings")
             import subprocess
             blank = os.path.join(os.path.dirname(path), "comp_check_rebuild.usda")
             shutil.copy(a.shot, blank)

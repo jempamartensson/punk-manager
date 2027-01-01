@@ -94,9 +94,10 @@ def one():
         group = next(g for g, paths in win.groups
                      if stage.GetPrimAtPath(paths[0]).GetTypeName() != "DomeLight")
         for k in range(a.rounds):
-            win.rows[group].spin.setValue(1.0 if k % 2 == 0 else -1.0)
+            for r in win.runs:
+                win.rows[r.name, group].spin.setValue(1.0 if k % 2 == 0 else -1.0)
             want, worst = brightness(), [0.0]
-            win.to_light(group)
+            win.to_light(win.runs[0].name, group)
 
             def step():
                 worst[0] = max(worst[0], abs(brightness() / want - 1))

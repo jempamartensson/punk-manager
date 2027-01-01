@@ -68,21 +68,30 @@ export HOUDINI_PATH="$HOME/dev/pbrt_hydra/houdini;&"
 punk-manager app /tmp/pm/shot_010.usda        # --pass NAME to start with only that one, --device gpu
 ```
 
-The window has two workspaces, in the top bar. **Light** has the layer list, the picture and the properties. **Animate**
-opens the timeline, and the layer list becomes its name column. The three buttons beside Save EXR show or hide a panel.
-Rest the pointer on anything for what it does; everything else is in the menu under *Punk-Manager*. The look is Punk UI
-(`~/dev/punk-ui`), in IBM Plex Sans: `sudo apt install fonts-ibm-plex`. Check: `tests/workspaces.py`.
+The window has two workspaces, in the top bar. **Light** has the cameras and effects at the left, the picture, the
+properties, and the render layers with their timeline at the bottom. **Animate** has a taller timeline, with the cameras and
+effects in it too. The three buttons beside Save EXR show or hide a panel. Rest the pointer on anything for what it does;
+everything else is in the menu under *Punk-Manager*. The look is Punk UI (`~/dev/punk-ui`), in IBM Plex Sans:
+`sudo apt install fonts-ibm-plex`. The timeline follows EffectCraft's. Check: `tests/workspaces.py`.
 
-**The layer list** has the shot's cameras, the effects (Film, Denoise), the light groups and the passes; each pass that is
-on has its own render server. The number on a light is its exposure in the comp, in stops. Drag a number sideways (Shift:
-faster, Ctrl: finer) or click it to type. A right-click has Solo (also the S key), and for a light Split into parts
-(diffuse, specular, refraction, volume and what is seen directly), To light and Reset.
+**The timeline** has a row for each render layer (a pass), front first; each that is on has its own render server. A render
+layer opens to its lights, a light to groups of values, a group to the values.
+
+- **Each render layer has its own exposure, tint, solo and eye for every light.** They change the picture without a render.
+  The values of a light itself (under *Light* and *Transform*) are the same in all render layers, and are rendered.
+- Blue numbers are dragged sideways (Shift: faster, Ctrl: finer) or clicked to type. A right-click has Solo, and for a light
+  Split into parts (diffuse, specular, refraction, volume and what is seen directly), To light and Reset.
+- **Bars:** drag an end to trim a render layer, or Alt+[ and Alt+] for this frame. Outside its bar it isn't in the picture.
+- **Keys** are diamonds: click one to go to its frame, drag it to move it, J and K for the one before and after.
+- **Zoom** with the bar on top, the slider at the bottom or Ctrl and the wheel; Shift and the wheel moves along.
+- **Play** with Space. It plays the work area, the bar under the frame numbers: drag its ends, or B and N for this frame.
+  Each frame waits for its first image from every render layer.
 
 **Properties** shows the selected layer. For a light, *In the comp* changes the picture without a render, and **To light**
-moves that onto the light and renders it. Below are the light's own settings: exposure, intensity, colour, temperature,
+moves that onto the light and renders it; the other render layers get the opposite, so they look the same. Below are the light's own settings: exposure, intensity, colour, temperature,
 shape and transform. They are written to the lighting layer and rendered; Ctrl+Z takes them back. Check:
 `tests/light_edit.py`. The diamond beside a setting sets a **key** on this frame or takes it away; an animated setting gets
-a key with every change. The timeline shows the keys; click one to go to its frame.
+a key with every change.
 
 Double-click a **camera** to look through it, without starting a server again. It is remembered per shot (`--camera` goes
 before that). An orange border shows that the view was moved away from the camera; R goes back. The **padlock** on its

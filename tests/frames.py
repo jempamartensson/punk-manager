@@ -143,11 +143,11 @@ poll, late.session.poll = late.session.poll, lambda *_: []
 old = first.copy()
 win.set_frame(1050)
 spin(win, lambda: win.live_runs()[1].held, 20)
-group = next(iter(win.rows))
-win.rows[group].spin.setValue(1.0)
+group = win.groups[0][0]
+win.rows[win.live_runs()[1].name, group].spin.setValue(1.0)
 spin(win, lambda: not win.dirty, 5)
 bright = np.array(comp.over(win._stack(0))[0])
-win.rows[group].spin.setValue(0.0)
+win.rows[win.live_runs()[1].name, group].spin.setValue(0.0)
 spin(win, lambda: not win.dirty, 5)
 check(apart(np.array(comp.over(win._stack(0))[0]), old) < 1e-3 and apart(bright, old) > 0.02 and win.save_comp() is None,
       "while a pass is late the old frame stays, can be adjusted, and isn't saved as the new one")

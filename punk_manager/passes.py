@@ -409,6 +409,18 @@ def toggle_key(stage, path, name, frame):
         attr.Set(value)     # over any keys of the shot below
 
 
+def move_key(stage, path, names, old, new):
+    """Move the keys at a frame, of these settings, to another frame. One that is there is replaced."""
+    attrs = {a.GetPath(): a for name, found in _keyed_attrs(stage.GetPrimAtPath(path)).items() if name in names for a in found}
+    for attr in attrs.values():
+        here = [t for t in attr.GetTimeSamples() if abs(t - old) < 1e-6]
+        if here and abs(new - old) > 1e-6:
+            _keep_keys(attr)
+            value = attr.Get(here[0])
+            attr.Set(value, Usd.TimeCode(new))
+            attr.ClearAtTime(here[0])
+
+
 # --- moving a camera with the view (ARCHITECTURE.md 4.12) ----------------------
 
 def _single_matrix(xf):
@@ -564,18 +576,23 @@ def camera_film(stage, camera):
     return str(a.Get() or "") if a else ""
 
 
-def add_light_exposure(stage, path, stops, frame=None):
+def _change_all(attr, change, default):
+    """A comp setting counts on every frame: change the value, or every key."""
+    times = attr.GetTimeSamples()
+    if times:
+        _keep_keys(attr)
+    for t in times or [Usd.TimeCode.Default()]:
+        now = attr.Get(t)
+        attr.Set(change(default if now is None else now), t)
+
+
+def add_light_exposure(stage, path, stops):
     """Move a comp adjustment onto the light: exposure += stops."""
-    light = UsdLux.LightAPI(stage.GetPrimAtPath(path))
-    attr = light.GetExposureAttr()
-    t = Usd.TimeCode(frame) if (attr and attr.GetNumTimeSamples() > 0 and frame is not None) else Usd.TimeCode.Default()
-    now = (attr.Get(t) if attr else None) or 0.0
-    set_light_exposure(stage, path, now + stops, frame=frame)
+    _change_all(UsdLux.LightAPI(stage.GetPrimAtPath(path)).CreateExposureAttr(), lambda v: v + stops, 0.0)
 
 
 def tint_light(stage, path, tint):
     """Move a comp tint onto the light: color *= tint (an RGB approximation
     of what the renderer does with the light's spectrum)."""
-    attr = UsdLux.LightAPI(stage.GetPrimAtPath(path)).CreateColorAttr()
-    c = attr.Get() or (1.0, 1.0, 1.0)
-    attr.Set(Gf.Vec3f(c[0] * tint[0], c[1] * tint[1], c[2] * tint[2]))
+    _change_all(UsdLux.LightAPI(stage.GetPrimAtPath(path)).CreateColorAttr(),
+                lambda c: Gf.Vec3f(*[a * b for a, b in zip(c, tint)]), (1.0, 1.0, 1.0))

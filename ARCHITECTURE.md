@@ -413,7 +413,7 @@ building and are open to change.
   is exact; tint is an RGB approximation (PERFPLAN P11).
 - **Views:** comp, unadjusted, beauty, beauty − unadjusted (should be black), comp − unadjusted;
   wipe between any of the first three and what is shown.
-- **Comp settings** are kept in `<lighting layer>.comp.json`.
+- **Comp settings** are kept in `<lighting layer>.comp.json`. *Since 4.14 each pass has its own.*
 - **Splitting a light** (▸ on its row) asks the running servers for five images in place of one:
   diffuse (reflected and transmitted), specular, refraction, volume, seen directly. They add up to
   the light and have the same controls; they have no "To light". The old image stays up until the
@@ -723,14 +723,33 @@ colour labels on lights; the red and orange warnings stay.
 - **Where:** `theme.py` has the tokens, hover descriptions and small widgets, `layers.py` the list and the timeline's rows,
   `properties.py` the right panel, `app.py` the window. `punk_manager/design/` is a copy of the tokens and icons, made by
   `tools/sync_design.py`: change them in punk-ui.
-- **One list.** `LayerList` is one widget that moves between the left panel and the timeline and builds its rows for
-  either. There is no camera menu any more: cameras are layers.
+- **One list.** *Replaced by 4.14.* There is no camera menu any more: cameras are layers.
 - **Keys.** `passes.key_times` reads them from the stage, for lights and cameras. `passes.toggle_key` writes one on the
   lighting layer, with the shot's own keys copied there first, as in 4.9. When the last key goes, the value stays. Settings
-  in the comp have no diamond: they can't be animated. Bars span the whole shot, as a layer has no in and out.
+  in the comp have no diamond: they can't be animated.
 - **Messages** and the render state are over the picture, bottom left. Timings are in a pass's properties.
-- **Not yet:** the Everything workspace (media, tools beside the picture), dragging keys in the timeline, and keys on a
-  camera's place other than by moving it with the padlock open.
+- **Not yet:** the Everything workspace (media, tools beside the picture), and keys on a camera's place other than by
+  moving it with the padlock open.
+- **Check:** `tests/workspaces.py`.
+
+### 4.14 Render layers in an EffectCraft timeline (2027-01-01; agreed and built)
+
+Jens: EffectCraft's layer panel and timeline at the bottom in both workspaces, per render layer, with the same functions and
+its full look; each render layer with its own light settings; only cameras and effects at the left.
+
+- **Where:** `timeline.py` has what draws time (`Span`, `RangeBar`, `FrameRuler`, `Track`), `layers.py` the rows. There are
+  two `LayerList`s: one at the left, one in the timeline. The cameras and effects are in the left one, or in the timeline
+  while the left panel is hidden (`Window.places`).
+- **Comp settings per pass.** `comp.State.sets` is `{pass: {group: Layer}}`, saved as `passLayers`. An older file's `layers`
+  go to every pass. What a server is asked for (light images, split parts, guides) is per pass too (`PassRun.specs`).
+- **To light** from one pass: a light is shared, so the other passes get minus the stops and one over the tint. The gain that
+  carries the picture until the renders arrive is the same for all. A tint with a component under 0.01 is refused when there
+  are other passes. It changes every key of an animated light: the comp setting counts on every frame.
+- **Trimming** is the comp's (`passes[name]["in"/"out"]`): a trimmed pass still renders. It follows the frame of the images on
+  screen (`shown_frame`), not the one asked for.
+- **Playing** goes to the next frame when every live pass has an image of this one, and no faster than the shot's rate.
+- **Not taken over** from EffectCraft, as there is nothing behind them here: audio, lock, blending modes, track mattes,
+  parenting, the switches, the graph editor, and the RAM preview. Keys are moved one frame's worth at a time.
 - **Check:** `tests/workspaces.py`.
 
 ## 5. Open questions for Jens
@@ -1073,3 +1092,7 @@ PERFPLAN.)
 - **2027-01-01, Punk UI** (4.13). `tests/workspaces.py` and the other window tests pass on the CPU. **Fixed with it:** with a
   real mouse, a click on a number didn't select it and a drag didn't change it: Qt gave it the focus before the press
   arrived. `tests/light_edit.py` sends its events straight to the field and so never saw it.
+
+- **2027-01-01, EffectCraft timeline** (4.14). **Fixed with it:** To light on an animated light changed only the key of the
+  frame shown, and not an animated colour at all. Stops moved to a light leave both passes of the test shot the same; a tint
+  of (1, 0.5, 0.25) is 3 to 4% off on average, as RGB only stands in for the light's spectrum.

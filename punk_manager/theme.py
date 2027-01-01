@@ -21,8 +21,8 @@ SIZE = {name: int(v[0][:-2]) for name, v in _tokens["size"].items()}
 FONT = {name[5:]: int(v[0][:-2]) for name, v in _tokens["font"].items() if name.startswith("size-")}
 TIME = {name: int(v[0][:-2]) for name, v in _tokens["time"].items()}
 FAMILIES = [_tokens["font"]["family"][0], "Helvetica", "Arial", "sans-serif"]
+LABELS = [C["label-%d" % i] for i in range(1, 13)]      # of layers in the timeline
 UNLOCKED, MOVED = C["alert"], C["moved"]    # the border round the picture
-TRACK_PAD = 16      # beside the frames in the timeline
 SCROLL_W = 10
 
 STYLE = """
@@ -68,7 +68,17 @@ QComboBox QAbstractItemView { background: @tooltip; color: @text; border: 1px so
     selection-background-color: @selected; selection-color: @text-strong; outline: none; }
 QDoubleSpinBox#number { background: transparent; border: none; color: @text; padding: 0px;
     selection-background-color: @selected; selection-color: @text-strong; }
-QDoubleSpinBox#number:focus { background: @field; }
+QDoubleSpinBox#hot { background: transparent; border: none; color: @tl-value; padding: 0px;
+    selection-background-color: @tl-accent; selection-color: @text-strong; }
+QDoubleSpinBox#number:focus, QDoubleSpinBox#hot:focus { background: @field; }
+QDoubleSpinBox#hot:disabled { color: @handle-line; }
+QWidget#timeline { background: @tl-panel; }
+QScrollArea#timelineRows, QWidget#timelineRows { background: @tl-bg; }
+QLabel#tlName { font-size: 13px; font-weight: 500; }
+QLabel#tlText { font-size: 13px; }
+QLabel#tlHead { font-size: 12px; color: @text-muted; }
+QPushButton#link { border: none; background: transparent; color: @tl-value; font-size: 12px; padding: 0 2px; }
+QPushButton#link:disabled { color: @handle-line; }
 QDoubleSpinBox#number:disabled { color: @handle-line; }
 """
 
@@ -244,6 +254,18 @@ def describe(w, title, text="", key=""):
     w.setAccessibleName(title)
     w.setAccessibleDescription(text)
     return w
+
+
+def srgb(v, back=False):
+    """Linear to sRGB for a colour on screen, or back."""
+    if back:
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    return 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
+
+
+def near(numbers, now):
+    """What the numbers say, but the exact value now where that is only rounded."""
+    return tuple(n.value() if abs(n.value() - x) > 0.51 * 10.0 ** -n.decimals() else x for n, x in zip(numbers, now))
 
 
 # --- small widgets --------------------------------------------------------------
@@ -446,10 +468,12 @@ class Number(QtWidgets.QDoubleSpinBox):
 
     dragging = QtCore.Signal(bool)
 
-    def __init__(self, low=-10.0, high=10.0, per_pixel=0.02, decimals=2, suffix="", ratio=False, signed=False):
+    def __init__(self, low=-10.0, high=10.0, per_pixel=0.02, decimals=2, suffix="", ratio=False, signed=False,
+                 hot=False):
+        """hot: blue, as values in the timeline are."""
         super().__init__()
         self.signed = signed
-        self.setObjectName("number")
+        self.setObjectName("hot" if hot else "number")
         self.setLocale(QtCore.QLocale.c())      # textFromValue's point
         self.setRange(low, high)
         self.setDecimals(decimals)
@@ -554,6 +578,7 @@ class Slider(QtWidgets.QWidget):
     valueChanged = QtCore.Signal(float)
     dragging = QtCore.Signal(bool)
     HANDLE = 12
+    track = "well"     # its colour
 
     def __init__(self, low, high, default=None, step=None, grow=False, decimals=2):
         super().__init__()
@@ -641,7 +666,7 @@ class Slider(QtWidgets.QWidget):
         p.setOpacity(1.0 if self.isEnabled() else 0.4)
         mid = self.height() / 2.0
         p.setPen(QtGui.QPen(color("edge"), 1))
-        p.setBrush(color("well"))
+        p.setBrush(color(self.track))
         p.drawRoundedRect(QtCore.QRectF(0.5, mid - 2.5, self.width() - 1, 5), 3, 3)
         draw_handle(p, self._x(self._value), mid - 9, self.HANDLE, 18)
         p.setOpacity(1.0)
@@ -698,152 +723,3 @@ class Swatch(QtWidgets.QAbstractButton):
         p.fillRect(self.rect().adjusted(3, 5, -3, -5), self._color)
         p.setOpacity(1.0)
         draw_focus(p, self)
-
-
-# --- time ---------------------------------------------------------------------
-
-class Span(QtCore.QObject):
-    """The shot's frames and the one shown, for everything that draws them."""
-
-    changed = QtCore.Signal()
-
-    def __init__(self, first, last, frame):
-        super().__init__()
-        self.first, self.last, self.frame = float(first), float(max(first, last)), float(frame)
-
-    def set_frame(self, frame):
-        self.frame = float(frame)
-        self.changed.emit()
-
-    def x(self, frame, width):
-        return TRACK_PAD + (width - 2 * TRACK_PAD) * (frame - self.first) / max(1e-9, self.last - self.first)
-
-    def at(self, x, width):
-        f = self.first + (x - TRACK_PAD) / max(1, width - 2 * TRACK_PAD) * (self.last - self.first)
-        return min(self.last, max(self.first, self.first + round(f - self.first)))
-
-    def draw_playhead(self, p, w, top=0):
-        if self.first <= self.frame <= self.last:
-            p.fillRect(QtCore.QRectF(round(self.x(self.frame, w.width())), top, 1, w.height() - top), color("marker"))
-
-
-class FrameRuler(QtWidgets.QWidget):
-    """The frame numbers over the timeline: click or drag to go to a frame."""
-
-    picked = QtCore.Signal(float)
-    dragging = QtCore.Signal(bool)
-
-    def __init__(self, span):
-        super().__init__()
-        self.span = span
-        self._down = self._dragged = False
-        self.setMinimumWidth(120)
-        self.setFixedHeight(38)
-        self.setEnabled(span.last > span.first)
-        span.changed.connect(self.update)
-        describe(self, "Frames", "Drag to go through the shot. Shift with the arrow keys steps ten, "
-                 "Home and End go to the first and last.", "\u2190 \u2192")
-
-    @property
-    def frame(self):
-        return self.span.frame
-
-    def _x(self, frame):
-        return self.span.x(frame, self.width())
-
-    def frame_at(self, x):
-        return self.span.at(x, self.width())
-
-    def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self._down, self._dragged = True, False
-            self.picked.emit(self.frame_at(_pos(e).x()))
-
-    def mouseMoveEvent(self, e):
-        if self._down:
-            f = self.frame_at(_pos(e).x())
-            if f != self.frame:
-                if not self._dragged:
-                    self._dragged = True
-                    self.dragging.emit(True)
-                self.picked.emit(f)
-
-    def mouseReleaseEvent(self, e):
-        if self._down and e.button() == Qt.LeftButton:
-            self._down = False
-            if self._dragged:
-                self.dragging.emit(False)
-
-    def paintEvent(self, _e):
-        p = QtGui.QPainter(self)
-        w, h, s = self.width(), self.height(), self.span
-        p.setFont(font("small"))
-        fm = p.fontMetrics()
-        room = fm.horizontalAdvance("%d" % s.last) + 24
-        per = (w - 2 * TRACK_PAD) / max(1.0, s.last - s.first)      # pixels per frame
-        step = next((n * 10 ** k for k in range(9) for n in (1, 2, 5) if n * 10 ** k * per >= max(room, 90)), 10 ** 9)
-        marks = {s.first, s.last}
-        n = -int(-s.first // step) * step
-        while s.last > s.first and n <= s.last:
-            if min(self._x(n) - self._x(s.first), self._x(s.last) - self._x(n)) >= room:
-                marks.add(n)
-            n += step
-        for n in sorted(marks):
-            x = round(self._x(n))
-            p.fillRect(QtCore.QRectF(x, h - 8, 1, 8), color("control-line"))
-            p.setPen(color("text-muted"))
-            text = "%g" % n
-            tw = fm.horizontalAdvance(text)
-            left = x if n == s.first else x - tw if n == s.last else x - tw / 2.0
-            p.drawText(QtCore.QPointF(left, 5 + fm.ascent()), text)
-        if s.first <= s.frame <= s.last:
-            x = round(self._x(s.frame))
-            p.setRenderHint(QtGui.QPainter.Antialiasing)
-            draw_handle(p, x - 6, h - 14, 13, 12, grip=False)
-            p.fillRect(QtCore.QRectF(x, h - 2, 1, 2), color("marker"))
-
-
-class Track(QtWidgets.QWidget):
-    """One line of the timeline: the layer's bar with its keys, or (nested) the keys of one setting."""
-
-    picked = QtCore.Signal(float)
-
-    def __init__(self, span, kind="bar"):
-        super().__init__()
-        self.span, self.kind, self.keys, self.selected = span, kind, (), False
-        span.changed.connect(self.update)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
-
-    def set_keys(self, keys):
-        if tuple(keys) != self.keys:
-            self.keys = tuple(keys)
-            self.update()
-
-    def mousePressEvent(self, e):
-        x = _pos(e).x()
-        near = min(self.keys, key=lambda k: abs(self.span.x(k, self.width()) - x), default=None)
-        if e.button() == Qt.LeftButton and near is not None and abs(self.span.x(near, self.width()) - x) <= 6:
-            self.picked.emit(near)
-        super().mousePressEvent(e)       # the row is selected too
-
-    def paintEvent(self, _e):
-        p = QtGui.QPainter(self)
-        w, mid, s = self.width(), self.height() / 2.0, self.span
-        if self.kind == "bar":
-            p.setRenderHint(QtGui.QPainter.Antialiasing)
-            p.setPen(QtGui.QPen(color("edge"), 1))
-            p.setBrush(color("bar-selected" if self.selected else "bar"))
-            p.drawRoundedRect(QtCore.QRectF(TRACK_PAD + 0.5, mid - 6.5, w - 2 * TRACK_PAD - 1, 13), 3, 3)
-        elif self.kind == "keys":
-            p.fillRect(QtCore.QRectF(TRACK_PAD, int(mid), w - 2 * TRACK_PAD, 1), color("control-line"))
-        s.draw_playhead(p, self)
-        p.setRenderHint(QtGui.QPainter.Antialiasing)
-        p.setPen(QtGui.QPen(color("handle-edge"), 1))
-        p.setBrush(color("handle-light"))
-        drawn = None
-        for k in self.keys:
-            x = s.x(k, w) + 0.5
-            if s.first <= k <= s.last and (drawn is None or x - drawn >= 5):     # baked keys: not one on the other
-                p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x - 4, mid), QtCore.QPointF(x, mid - 4),
-                                               QtCore.QPointF(x + 4, mid), QtCore.QPointF(x, mid + 4)]))
-                drawn = x

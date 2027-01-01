@@ -152,8 +152,10 @@ try:
         win.denoiser(np.zeros((64, 64, 3), np.float32))
         check(win.denoiser.on == "GPU", "this machine has a GPU and it is used (%s)" % win.denoiser.on)
     if a.check in ("quality", "texture"):
-        win.state.layers["Key"].stops = 1.0
-        win.state.layers["Dome"].stops = -2.0
+        for l in win.state.every("Key"):
+            l.stops = 1.0
+        for l in win.state.every("Dome"):
+            l.stops = -2.0
         samples(512)
         ref = linear()
         for n, limit in ((4, 0.6), (16, 0.75)):
@@ -198,10 +200,12 @@ try:
             win.on_drag_changed(False)
             spin(lambda: False, 0.1)
         for k in range(8):
-            win.state.layers["Key"].stops = 0.2 * k
+            for l in win.state.every("Key"):
+                l.stops = 0.2 * k
             win.dirty = True
             spin(lambda: False, 0.04)
-        win.state.layers["Key"].stops = 0.0
+        for l in win.state.every("Key"):
+            l.stops = 0.0
         win.dirty = True
         assert spin(settled)
         limit = (n0 + n1) / 2

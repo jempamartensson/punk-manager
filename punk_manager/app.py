@@ -9,6 +9,9 @@ picture at once, without a render; "To light" moves it onto the light.
   left drag    orbit        middle drag   pan        wheel   dolly
   R            back to the camera (an orange border: the view was moved away from it)
   S            solo the selected layer
+  Space        play the work area; B, N: it begins, ends at this frame
+  J, K         the key before this frame, and after it
+  Alt+[, ]     the selected render layer begins, ends at this frame
   F5           start new servers
   + / -        display exposure (the view only)
   1 .. 5       what the view shows (comp, unadjusted, beauty, the two differences)
@@ -31,7 +34,7 @@ except ImportError:  # an older USD build's Qt
 
 from pxr import Gf, Usd, UsdGeom
 
-from . import comp, config as cfgmod, denoise, develop, display, film as filmmod, layers, passes, parts, properties, session, theme
+from . import comp, config as cfgmod, denoise, develop, display, film as filmmod, layers, passes, parts, properties, session, theme, timeline
 from .view import Canvas, _rotation, _translation
 
 VIEWS = ("Comp", "Unadjusted", "Beauty", "Beauty - unadjusted", "Comp - unadjusted")
@@ -49,6 +52,8 @@ class PassRun:
         self.images = None       # {"color": rgba, "groups": {group: rgb}}
         self.msg = None          # the image message the images belong to
         self.aov_specs = None    # what its server was asked for
+        self.specs, self.names = [], {}    # what it should be asked for; the AOV of each image of the comp
+        self.guides = False      # albedo and normals are among them
         self.no_alpha = False    # it should lie over another pass but has no alpha
         self.film = None         # the film (its file) its server renders on
         self.held = None         # (images, msg, no_alpha) of a new frame, until every pass has it
@@ -169,7 +174,6 @@ class Window(QtWidgets.QMainWindow):
         self._maker = ThreadPoolExecutor(1)
         # Denoising (4.7): beside the window, one picture at a time, the newest next.
         self.denoiser = denoise.Denoiser(cfg)
-        self.guides = False       # the servers are asked for albedo and normals
         self._cleaner = ThreadPoolExecutor(1)
         self._cleaning = None     # (future, its linear images, the film they are on)
         self._clean_next = None   # the arguments of the next one
@@ -183,7 +187,7 @@ class Window(QtWidgets.QMainWindow):
         self.still = None         # the PNG on screen instead of the live picture
         self.state = comp.State()
         self.state_path = comp.state_path(lighting_path)
-        self.groups, self.aov_names, self.aov_specs = [], {}, []
+        self.groups = []
         self.runs = [PassRun(p) for p in passes.list_passes(stage)]   # front first
         if not self.runs:
             self.runs = [PassRun({"name": "all", "prims": [], "type": "beauty", "order": 0})]
@@ -203,6 +207,8 @@ class Window(QtWidgets.QMainWindow):
         self.canvas.drag_changed.connect(self.on_drag_changed)
         self.canvas.wiped.connect(self._move_wipe)
         self.selected = None      # the key of the selected row
+        self.playing, self._play_next = False, 0.0
+        self.shown_frame = frame  # of the images on screen: the bars of the render layers count there
         # Changes to a light in Properties (4.9).
         self._frame_wanted = False    # the frame changed: pump() asks the servers for it
         self._frame_edits = {}        # pass: the first edit with the frame asked for
@@ -229,6 +235,9 @@ class Window(QtWidgets.QMainWindow):
             p = self.state.passes.setdefault(r.name, {})
             p["on"] = (r.name in live) if live else p.get("on", True)
         self.selected = ("camera", str(self.camera)) if self.camera else None
+        if self.state.work:
+            self.span.set_work(*self.state.work)
+        self.span.worked.connect(self._work_changed)
         self.set_workspace(self.state.workspace)
         self.canvas.setFocus()      # not the first button: the keys are the window's
         self._stamp_seen = self._stamp()
@@ -250,7 +259,7 @@ class Window(QtWidgets.QMainWindow):
     # -- widgets -----------------------------------------------------------
     @property
     def rows(self):
-        """group, or (group, part): its row."""
+        """(pass, group), or (pass, group, part): its row."""
         return self.layers.rows
 
     @property
@@ -259,7 +268,16 @@ class Window(QtWidgets.QMainWindow):
 
     @property
     def camera_rows(self):
-        return self.layers.camera_rows
+        return self.places.camera_rows
+
+    @property
+    def effect_rows(self):
+        return self.places.effect_rows
+
+    @property
+    def places(self):
+        """The list with the cameras and the effects: at the left, or the timeline while that is hidden."""
+        return self.layers if self.layers.places else self.side
 
     @property
     def padlock(self):
@@ -267,7 +285,7 @@ class Window(QtWidgets.QMainWindow):
         return self.camera_rows[str(self.camera)].lock
 
     def _build(self):
-        """The top bar; the layers, the picture and the properties; the timeline."""
+        """The top bar; cameras and effects, the picture, the properties; the timeline with the render layers."""
         paths = [str(p) for p in parts.camera_paths(self.stage)]
         if self.camera and str(self.camera) not in paths:
             paths.insert(0, str(self.camera))
@@ -280,8 +298,8 @@ class Window(QtWidgets.QMainWindow):
         now = float(self.frame) if self.frame is not None else 0.0
         self.first, self.last = (self.stage.GetStartTimeCode(), self.stage.GetEndTimeCode()) \
             if self.stage.HasAuthoredTimeCodeRange() else (now, now)
-        self.span = theme.Span(self.first, self.last, now)
-        self.layers = layers.LayerList(self)
+        self.span = timeline.Span(self.first, self.last, now)
+        self.side, self.layers = layers.LayerList(self), layers.LayerList(self, self.span)
         self._build_properties()
         self._build_actions()
 
@@ -289,6 +307,7 @@ class Window(QtWidgets.QMainWindow):
         self.left.setFixedWidth(theme.SIZE["panel-left"])
         self.left_box = QtWidgets.QVBoxLayout(self.left)
         self.left_box.setContentsMargins(0, 0, 0, 0)
+        self.left_box.addWidget(self.side)
         middle = QtWidgets.QVBoxLayout()
         middle.setContentsMargins(0, 0, 0, 0)
         middle.setSpacing(0)
@@ -359,8 +378,8 @@ class Window(QtWidgets.QMainWindow):
         box.setContentsMargins(2, 2, 2, 2)
         box.setSpacing(2)
         self.workspaces = {}
-        for text, tip in (("Light", "The layer list, the picture and the properties."),
-                          ("Animate", "Opens the timeline. The layer list becomes its name column.")):
+        for text, tip in (("Light", "The cameras and effects at the left, a large picture, and the render layers under it."),
+                          ("Animate", "A taller timeline, with the cameras and effects in it too.")):
             b = self.workspaces[text] = theme.button(text, "switch", lambda text=text: self.set_workspace(text))
             b.setCheckable(True)
             theme.describe(b, text, tip)
@@ -370,8 +389,8 @@ class Window(QtWidgets.QMainWindow):
         box.setSpacing(10)
         box.addStretch(1)
         self.toggles = {}
-        for side, text, tip in (("left", "Layer list", "Shows or hides the list. With the timeline open the list is in there."),
-                                ("bottom", "Timeline", "Shows or hides the timeline."),
+        for side, text, tip in (("left", "Cameras and effects", "Shows or hides them at the left. Hidden, they are in the timeline."),
+                                ("bottom", "Timeline", "Shows or hides the render layers and their timeline."),
                                 ("right", "Properties", "Shows or hides the properties.")):
             b = self.toggles[side] = theme.IconButton("ui/panel-" + side, size=(32, 30), plate=True)
             b.clicked.connect(lambda on, side=side: self.show_panel(side, on))
@@ -431,35 +450,104 @@ class Window(QtWidgets.QMainWindow):
         return strip
 
     def _build_timeline(self):
+        """The render layers and their frames (4.14)."""
+        SIZE, span = theme.SIZE, self.span
         self.timeline = QtWidgets.QWidget()
-        col = self.timeline_box = QtWidgets.QVBoxLayout(self.timeline)
+        self.timeline.setObjectName("timeline")
+        col = QtWidgets.QVBoxLayout(self.timeline)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
-        names = QtWidgets.QWidget()
-        names.setFixedWidth(theme.SIZE["timeline-names"])
-        row = QtWidgets.QHBoxLayout(names)
-        row.setContentsMargins(14, 0, 12, 0)
-        row.setSpacing(8)
-        self.filter = theme.field("Filter layers", self._filter)
-        theme.describe(self.filter, "Filter layers", "Shows only the layers with this in their name.")
-        row.addWidget(self.filter, 1)
-        info = theme.button("Info")
-        info.setCheckable(True)
-        info.setChecked(True)
-        info.toggled.connect(self._info)
-        theme.describe(info, "Info", "Shows or hides the descriptions beside the names.")
-        row.addWidget(info)
-        self.ruler = theme.FrameRuler(self.span)
+
+        def side(height, margins, spacing):
+            """A part over or under the names."""
+            w = QtWidgets.QWidget()
+            w.setFixedSize(SIZE["timeline-names"], height)
+            box = QtWidgets.QHBoxLayout(w)
+            box.setContentsMargins(*margins)
+            box.setSpacing(spacing)
+            return w, box
+        top, row = side(32, (10, 4, 8, 0), 10)
+        self.tl_frame = theme.Number(-1e6, 1e6, 0.2, 0, hot=True)
+        self.tl_frame.setFont(theme.font("title", 600))
+        layers._quiet(self.tl_frame, self.tl_frame.setValue, span.frame)
+        self.tl_frame.valueChanged.connect(self.set_frame)
+        self.tl_frame.dragging.connect(self._drag_all)
+        theme.describe(self.tl_frame, "Frame", "Drag it, or click to type. A frame outside the shot can be typed too.", "\u2190 \u2192")
+        self.play_button = theme.IconButton("ui/play", "ui/pause", (24, 24))
+        self.play_button.clicked.connect(lambda on: self.play(on))
+        self.play_button.setEnabled(self.last > self.first)
+        theme.describe(self.play_button, "Play", "Plays the work area, over and over. Each frame waits for its first image "
+                       "from every render layer, so it can be slower than the shot.", "Space")
+        self.filter = theme.field("Search", self.layers.set_filter)
+        theme.describe(self.filter, "Search", "Shows only the layers, lights and values with this in their name, and what they are in.")
+        row.addWidget(self.tl_frame)
+        row.addWidget(theme.label("%g fps" % self.stage.GetTimeCodesPerSecond(), "tlHead"))
+        row.addWidget(self.play_button)
+        row.addStretch(1)
+        self.filter.setFixedWidth(230)
+        row.addWidget(self.filter)
+        heads, row = side(22, (8, 0, 8, 0), 6)
+
+        def head(what, width=None, align=QtCore.Qt.AlignCenter):
+            if "/" in what:
+                w = theme.Picture(what)
+            else:
+                w = theme.label(what, "tlHead")
+                w.setAlignment(align | QtCore.Qt.AlignVCenter)
+            if width:
+                w.setFixedWidth(width)
+            row.addWidget(w)
+            return w
+        theme.describe(head("In", 18), "In the comp", "The eye: a render layer or a light is in the picture, or left out.")
+        theme.describe(head("S", 18), "Solo", "Only what is soloed is seen.", "S")
+        head("", 14)
+        head("#", 18)
+        row.addSpacing(20)
+        head("Layer")
+        row.addStretch(1)
+        theme.describe(head("Stops"), "Stops", "Exposure in the comp: of one light in one render layer.")
+        theme.describe(head("Tint", 26), "Tint", "Colour in the comp: of one light in one render layer.")
+        names = QtWidgets.QVBoxLayout()
+        names.setSpacing(0)
+        names.addWidget(top)
+        names.addWidget(heads)
+        self.zoom_bar, self.work_bar = timeline.RangeBar(span, "zoom"), timeline.RangeBar(span, "work")
+        self.ruler = timeline.FrameRuler(span)
         self.ruler.picked.connect(self.set_frame)
         self.ruler.dragging.connect(self._drag_all)
-        head = QtWidgets.QHBoxLayout()
-        head.setContentsMargins(0, 0, theme.SCROLL_W, 0)     # over the bars, not the scroll bar
-        head.setSpacing(0)
-        head.addWidget(names)
-        head.addWidget(self.ruler, 1)
-        col.addLayout(head)
+        times = QtWidgets.QVBoxLayout()
+        times.setSpacing(0)
+        for w in (self.zoom_bar, self.ruler, self.work_bar):
+            times.addWidget(w)
+        line = QtWidgets.QHBoxLayout()
+        line.setContentsMargins(0, 0, theme.SCROLL_W, 0)     # over the bars, not the scroll bar
+        line.setSpacing(0)
+        line.addLayout(names)
+        line.addLayout(times, 1)
+        col.addLayout(line)
         col.addWidget(theme.line())
-        self.timeline.setMinimumHeight(150)
+        col.addWidget(self.layers, 1)
+        col.addWidget(theme.line())
+        foot, row = side(26, (8, 0, 8, 0), 6)
+        reset = theme.button("Reset all lights", "link", self.reset_layers)
+        theme.describe(reset, "Reset all lights", "Takes the comp's changes off every light in every render layer.")
+        row.addWidget(reset)
+        row.addStretch(1)
+        self.zoom = theme.Slider(0.0, 1.0, 0.0, 0.05, decimals=3)
+        self.zoom.setFixedWidth(150)
+        self.zoom.track = "tl-range"
+        self.zoom.setEnabled(span.end - span.first > 5)
+        self.zoom.valueChanged.connect(span.set_zoomed)
+        span.changed.connect(lambda: self.zoom.setValue(span.zoomed()))
+        theme.describe(self.zoom, "Zoom", "Right is closer, around the frame that is shown. Double-click shows the whole shot.", "Ctrl wheel")
+        line = QtWidgets.QHBoxLayout()
+        line.setSpacing(0)
+        line.addWidget(foot)
+        line.addSpacing(timeline.PAD)
+        line.addWidget(self.zoom)
+        line.addStretch(1)
+        col.addLayout(line)
+        self.timeline.setMinimumHeight(170)
         return self.timeline
 
     def _build_properties(self):
@@ -469,8 +557,8 @@ class Window(QtWidgets.QMainWindow):
         self.props.light.editing.connect(self._edit_steps)
         self.props.light.dragging.connect(self._drag_all)
         self.props.light.key.connect(self.toggle_key)
-        self.props.comp.to_light.clicked.connect(lambda *_: self.to_light(self.props.comp.row.key))
-        self.props.comp.split.clicked.connect(lambda on: self.split_group(self.props.comp.row.key, on))
+        self.props.comp.to_light.clicked.connect(lambda *_: self.to_light(*self.props.comp.row.key[1:3]))
+        self.props.comp.split.clicked.connect(lambda on: self.split_group(*self.props.comp.row.key[1:3], on))
         camera = self.props.camera
         camera.edit.connect(self.edit_camera)
         camera.dragging.connect(self._edit_steps)
@@ -486,47 +574,35 @@ class Window(QtWidgets.QMainWindow):
 
     # -- panels ----------------------------------------------------------------
     def set_workspace(self, name):
-        """Light: the list beside the picture. Animate: the timeline."""
+        """Light: cameras and effects at the left. Animate: in a taller timeline."""
         animate = name == "Animate"
-        self.left.setVisible(not animate)
         self.props.show()
-        self.show_panel("bottom", animate)
+        self.show_panel("bottom", True)
+        self.show_panel("left", not animate)
+        high = 470 if animate else 330
+        self.split.setSizes([max(300, self.height() - 48 - high), high])
+        for text, b in self.workspaces.items():
+            b.setChecked(animate == (text == "Animate"))
+        name = "Animate" if animate else "Light"
+        if name != self.state.workspace:
+            self.state.workspace = name
+            self._save_timer.start(400)
 
     def show_panel(self, side, on):
         if side == "left":
             self.left.setVisible(on)
+            self.strip_box.setContentsMargins(0 if on else 10, 0, 0, 0)
+            self.layers.places = not on       # nothing is listed twice
+            self._fill_layers()
         elif side == "right":
             self.props.setVisible(on)
         else:
-            (self.timeline_box if on else self.left_box).addWidget(self.layers)     # there is one list
-            first = on and self.timeline.isHidden()
             self.timeline.setVisible(on)
-            self.left.setVisible(not on)
             self.frame_slider.setVisible(not on)
+            self.frame_spin.setVisible(not on)
             self.strip_gap.setVisible(on)
-            self.strip_box.setContentsMargins(10 if on else 0, 0, 0, 0)     # no panel at its left
-            self.layers.set_timeline(on)
-            if first:
-                self.split.setSizes([max(300, self.height() - 48 - 380), 380])
-            self._fill_layers()
-            for text, b in self.workspaces.items():
-                b.setChecked(on == (text == "Animate"))
-            workspace = "Animate" if on else "Light"
-            if workspace != self.state.workspace:
-                self.state.workspace = workspace
-                self._save_timer.start(400)
-        self.toggles["left"].setChecked(not self.left.isHidden())
-        self.toggles["left"].setEnabled(self.timeline.isHidden())
-        self.toggles["bottom"].setChecked(not self.timeline.isHidden())
-        self.toggles["right"].setChecked(not self.props.isHidden())
-
-    def _filter(self, text):
-        self.layers.filter = text
-        self.layers.arrange()
-
-    def _info(self, on):
-        self.layers.info = on
-        self.layers.arrange()
+        for name, w in (("left", self.left), ("bottom", self.timeline), ("right", self.props)):
+            self.toggles[name].setChecked(not w.isHidden())
 
     def say(self, text, ms=5000):
         """A message over the picture, for a while."""
@@ -603,7 +679,7 @@ class Window(QtWidgets.QMainWindow):
 
     def _show_effects(self):
         """The Film and Denoise layers, as things are."""
-        rows = self.layers.effect_rows
+        rows = self.effect_rows
         if not rows:
             return
         no_film, no_clean = self._no_film(), self.denoiser.problem
@@ -757,6 +833,12 @@ class Window(QtWidgets.QMainWindow):
         menu.addAction(self.denoise_action)
         add("Back to the camera\tR", self.reset_camera)
         menu.addSeparator()
+        add("Play\tSpace", self.play)
+        add("Work area begins here\tB", lambda: self.work_from(True))
+        add("Work area ends here\tN", lambda: self.work_from(False))
+        add("Key before\tJ", lambda: self.step_key(-1))
+        add("Key after\tK", lambda: self.step_key(1))
+        menu.addSeparator()
         add("Solo the selected layer\tS", self.toggle_solo)
         add("Reset all lights in the comp", self.reset_layers)
         add("Restart the render servers\tF5", lambda: self.sync_sessions(restart=True))
@@ -765,8 +847,10 @@ class Window(QtWidgets.QMainWindow):
         self.app_button.setMenu(menu)
 
     def _fill_layers(self):
-        """Make the layer list again."""
+        """Make the rows again."""
         self.layers.fill()
+        if not self.layers.places:
+            self.side.fill()
         self.rows_made()
 
     def rows_made(self):
@@ -825,13 +909,18 @@ class Window(QtWidgets.QMainWindow):
             a.triggered.connect(lambda *_: go())
             return a
         add("Solo\tS", lambda: self.toggle_solo(key), row.solo)
+        if isinstance(row, layers.PassRow):
+            menu.addSeparator()
+            add("Begin at this frame\tAlt+[", lambda: self.trim(True, key))
+            add("End at this frame\tAlt+]", lambda: self.trim(False, key))
+            add("Whole shot", lambda: row.set_ends(None, None)).setEnabled(row.track.bounds != (None, None))
         if isinstance(row, layers.LayerRow):
             l = row.layer
             if l.parts:
-                add("Split into parts", lambda: self.split_group(key, not l.split), l.split)
+                add("Split into parts", lambda: self.split_group(key[1], key[2], not l.split), l.split)
             menu.addSeparator()
             if l.lights:
-                add("To light", lambda: self.to_light(key)).setEnabled(
+                add("To light", lambda: self.to_light(key[1], key[2])).setEnabled(
                     l.stops != 0.0 or tuple(l.tint) != (1.0, 1.0, 1.0))
             add("Reset", row.reset).setEnabled(l.adjusted())
         return menu
@@ -861,17 +950,22 @@ class Window(QtWidgets.QMainWindow):
         return menu
 
     def _row(self, key):
-        # A part's key is (group, part), and a group can be called "pass": look there first.
-        if key in self.rows:
-            return self.rows[key]
-        kind, name = key if isinstance(key, tuple) else (None, None)
-        return {"pass": self.pass_rows, "camera": self.camera_rows, "effect": self.layers.effect_rows}.get(kind, {}).get(name)
+        """Its key: ("light", pass, group[, part]), ("pass", name), ("camera", path) or ("effect", name)."""
+        if not key:
+            return None
+        if key[0] == "light":
+            return self.rows.get(tuple(key[1:]))
+        return {"pass": self.pass_rows, "camera": self.camera_rows, "effect": self.effect_rows}[key[0]].get(key[1])
 
     def select(self, key):
-        """Select a row, by its key; None, or a row that is gone: nothing."""
+        """Select a row, by its key; None, or what is gone: nothing. A light in a
+        render layer that was closed: the render layer."""
         row = self._row(key)
+        if row is None and key and key[0] == "light":
+            key = key[:3] if len(key) > 3 and self._row(key[:3]) else ("pass", key[1])
+            row = self._row(key)
         self.selected = key if row else None
-        for other in self.layers.every():
+        for other in self.layers.every() + ([] if self.layers.places else self.side.every()):
             other.select(other is row)
         self.props.show_row(row)
         if isinstance(row, layers.CameraRow):
@@ -917,7 +1011,7 @@ class Window(QtWidgets.QMainWindow):
         self._save_timer.start(400)
 
     def reset_layers(self):
-        for l in self.state.layers.values():
+        for l in self.state.every():
             l.reset()
         for row in self.rows.values():
             row.sync()
@@ -933,35 +1027,38 @@ class Window(QtWidgets.QMainWindow):
     def read_lights(self):
         self.groups = passes.light_groups(self.stage)
         self.live_prims = passes.live_prims(self.stage)
-        self.state.set_groups(self.groups)
-        room = self.image_room()
-        for l in self.state.layers.values():   # more lights than when they were split
-            if room >= 0:
-                break
-            if l.split:
-                l.split = False
-                room += len(comp.PARTS) - 1
-        self.aov_specs, self.aov_names = passes.group_aovs(self.groups, self.state.images())
-        # Always asked for where there is room, so that Denoise itself renders nothing.
-        self.guides = not self.denoiser.problem and self.image_room() >= len(denoise.GUIDES)
-        if self.guides:
-            self.aov_specs += denoise.GUIDES
+        self.state.set_groups(self.groups, [r.name for r in self.runs])
+        for r in self.runs:
+            room = self.image_room(r.name)
+            for l in self.state.sets[r.name].values():   # more lights than when they were split
+                if room >= 0:
+                    break
+                if l.split:
+                    l.split = False
+                    room += len(comp.PARTS) - 1
+            r.specs, r.names = passes.group_aovs(self.groups, self.state.images(r.name))
+            # Always asked for where there is room, so that Denoise itself renders nothing.
+            r.guides = not self.denoiser.problem and self.image_room(r.name) >= len(denoise.GUIDES)
+            if r.guides:
+                r.specs += denoise.GUIDES
 
-    def image_room(self):
-        """How many more images a server has room for."""
+    def image_room(self, name):
+        """How many more images a pass's server has room for."""
         extra = len((self.cfg.get("serve") or {}).get("aovs") or [])
-        return passes.MAX_IMAGES - extra - len(self.state.images())
+        return passes.MAX_IMAGES - extra - len(self.state.images(name))
 
-    def split_group(self, group, on):
-        """Show a light group as its parts, or as one layer again. The picture
-        stays as it is until the servers have the other images."""
-        l = self.state.layers[group]
-        if on and not l.split and self.image_room() < len(comp.PARTS) - 1:
+    def split_group(self, name, group, on):
+        """Show a light of a pass as its parts, or as one layer again. The picture
+        stays as it is until the server has the other images."""
+        l = self.state.sets[name][group]
+        if on and not l.split and self.image_room(name) < len(comp.PARTS) - 1:
             self.say("No room to split %s: a server holds %d images. Join another light first." % (
                 group, passes.MAX_IMAGES), 8000)
             self.props.comp.sync()
             return
         l.split = on
+        if on:
+            self.state.opened |= {("pass", name), ("light", name, group)}
         self.read_lights()
         self._fill_layers()
         self.sync_sessions()
@@ -988,13 +1085,64 @@ class Window(QtWidgets.QMainWindow):
         self.frame_spin.blockSignals(False)
         self.frame_spin._fit()
         self.frame_slider.setValue(frame)
+        layers._quiet(self.tl_frame, self.tl_frame.setValue, frame)
+        self.tl_frame._fit()
         self.span.set_frame(frame)
         self.layers.refresh_values()
         self.props.refresh(self)
 
+    def play(self, on=None):
+        """Play the work area, or stop."""
+        on = (not self.playing if on is None else bool(on)) and self.last > self.first
+        layers._quiet(self.play_button, self.play_button.setChecked, on)
+        self.play_button.update()
+        if on != self.playing:
+            self.playing, self._play_next = on, 0.0
+            self._drag_all(on)
+
+    def _play_on(self):
+        """The next frame, when its time has come and every pass shows this one."""
+        now = time.time()
+        if not self.playing or now < self._play_next or self._frame_wanted or self._late() or any(
+                r.held or not r.msg for r in self.live_runs() if r.session and r.session.state != "failed"):
+            return
+        step = 1.0 / max(1.0, self.stage.GetTimeCodesPerSecond())
+        self._play_next = max(now, self._play_next + step) if self._play_next else now + step
+        a, b = self.span.work
+        f = self.frame + 1
+        self.set_frame(f if a <= f <= b else a)
+
+    def work_from(self, begin):
+        """The work area begins, or ends, at this frame."""
+        a, b = self.span.work
+        f = min(self.last, max(self.first, self.span.frame))
+        self.span.set_work(*((f, max(f, b)) if begin else (min(a, f), f)))
+
+    def _work_changed(self):
+        self.state.work = None if self.span.work == (self.first, self.last) else self.span.work
+        self._save_timer.start(400)
+
+    def step_key(self, way):
+        """To the nearest key before or after this frame, of what the timeline shows."""
+        now = self.span.frame
+        keys = [k for row, _, _ in self.layers.items if not row.isHidden() for k in row.track.keys if (k - now) * way > 1e-6]
+        if keys:
+            self.play(False)
+            self.set_frame(min(keys, key=lambda k: abs(k - now)))
+
+    def trim(self, begin, key=None):
+        """The selected render layer begins, or ends, at this frame."""
+        row = self._row(key or self.selected)
+        if isinstance(row, layers.PassRow):
+            a, b = row.track.ends()
+            f = min(self.last, max(self.first, self.span.frame))
+            a, b = (f, max(f, b)) if begin else (min(a, f), f)
+            row.set_ends(None if a <= self.first else a, None if b >= self.last else b)
+
     def step_frame(self, n):
         """n frames on, inside the shot's range."""
         if self.frame is not None and self.last > self.first:
+            self.play(False)
             self.set_frame(min(self.last, max(self.first, self.frame + n)))
 
     def _behind(self, r, msg):
@@ -1045,7 +1193,7 @@ class Window(QtWidgets.QMainWindow):
             self.say("Not saved: frame %g isn't rendered in every pass yet" % self.frame, 8000)
             return None
         self.save_layer()
-        shown = [r for r in self.runs if r.images and self.state.pass_shown(r.name)]
+        shown = [r for r in self.runs if r.images and self.state.pass_shown(r.name, self.shown_frame)]
         if not shown:
             self.say("Nothing to save yet", 5000)
             return None
@@ -1157,7 +1305,7 @@ class Window(QtWidgets.QMainWindow):
                 mask = parts.pass_mask(self.stage, r.pdef["prims"]) if r.pdef["prims"] else []
                 r.session = session.Session(self.cfg, self.shot, r.name, mask, self.camera, self.frame,
                                             self.width_, self.device, self.lighting_path)
-                r.session.set_settings(aovs=self.aov_specs)
+                r.session.set_settings(aovs=r.specs)
                 r.session.set_layer(text)
                 if self.view_moved():
                     r.session.set_camera(matrix=[float(v) for v in self.matrix.reshape(16)])
@@ -1166,16 +1314,16 @@ class Window(QtWidgets.QMainWindow):
             elif structure != r.structure or restart:
                 # Groups, hidden domes and film only reach the renderer in the layer
                 # a server starts with, so these need a new server.
-                r.session.set_settings(aovs=self.aov_specs)
+                r.session.set_settings(aovs=r.specs)
                 r.session.set_layer(text)
                 r.structure = structure
                 self._drop_notifier(r)   # its socket closes now
                 r.session.restart()
             else:
                 r.session.set_layer(text)
-                if r.aov_specs != self.aov_specs:   # split or joined: a running server can change these
-                    r.session.set_settings(aovs=self.aov_specs)
-            r.aov_specs = list(self.aov_specs)
+                if r.aov_specs != r.specs:   # split or joined: a running server can change these
+                    r.session.set_settings(aovs=r.specs)
+            r.aov_specs = list(r.specs)
 
     def _drop_notifier(self, r):
         if r.notifier:
@@ -1212,10 +1360,7 @@ class Window(QtWidgets.QMainWindow):
             self._layer_save.stop()
             self.layer.Save()
             self._stamp_seen = self._stamp()
-        if self.home is not None and self.camera:       # the camera may have been moved, or moved back
-            moved, self.home = self.view_moved(), self._camera_home()
-            if not moved:
-                self.matrix = self.home.copy()
+        self._follow_camera()
         before = [(g, tuple(p)) for g, p in self.groups]
         self.read_lights()
         if [(g, tuple(p)) for g, p in self.groups] != before:
@@ -1223,6 +1368,13 @@ class Window(QtWidgets.QMainWindow):
         self._stage_shown()
         self._layer_dirty = False
         self.sync_sessions()
+
+    def _follow_camera(self):
+        """The camera may have been moved on the stage, or moved back."""
+        if self.home is not None and self.camera:
+            moved, self.home = self.view_moved(), self._camera_home()
+            if not moved:
+                self.matrix = self.home.copy()
 
     def _stage_shown(self):
         """Show what the lights and cameras are on the stage now."""
@@ -1236,6 +1388,34 @@ class Window(QtWidgets.QMainWindow):
         """Set a key on this frame, or take it away (4.13)."""
         if self.frame is not None:
             self._edit_layer(lambda: passes.toggle_key(self.stage, path, name, self.frame))
+
+    def move_keys(self, holds, old, new):
+        """Move the keys at a frame to another. holds: {light or camera: its settings, None: all}."""
+        self.save_camera()
+
+        def change():
+            for path, names in holds.items():
+                passes.move_key(self.stage, path, names or list(passes.key_times(self.stage, path)), old, new)
+        self._edit_layer(change)
+        self._follow_camera()
+
+    def pick_color(self, path):
+        """A light's colour, live while the dialog is open. A colour over 1 keeps its strength."""
+        was = tuple(passes.light_values(self.stage, path, self.frame)["color"])
+        k = max(1.0, *was)
+        d = QtWidgets.QColorDialog(QtGui.QColor.fromRgbF(*[theme.srgb(max(0.0, v) / k) for v in was]), self)
+        d.setWindowTitle("Colour of " + path.rsplit("/", 1)[-1])
+        d.setOption(QtWidgets.QColorDialog.DontUseNativeDialog)
+        d.currentColorChanged.connect(lambda c: self.edit_light(
+            path, "color", tuple(k * theme.srgb(v, True) for v in (c.redF(), c.greenF(), c.blueF()))))
+        self._edit_steps(True)
+        if not (d.exec() if hasattr(d, "exec") else d.exec_()):
+            self.edit_light(path, "color", was)
+        self._edit_steps(False)
+        d.deleteLater()
+
+    def camera_named(self, path):
+        return dict(self.cameras).get(str(path))
 
     def edit_light(self, path, name, value):
         """Change a light's own setting."""
@@ -1327,21 +1507,29 @@ class Window(QtWidgets.QMainWindow):
                 break
         self._undo_changed()
 
-    def to_light(self, group):
-        """Move a group's comp exposure and tint onto its lights. The comp
+    def to_light(self, name, group):
+        """Move a group's comp exposure and tint in a pass onto its lights. They
+        light every pass, so the others get the opposite in the comp. The comp
         keeps showing the adjustment until each pass's render with it arrives."""
-        l = self.state.layers.get(group)
+        l = self.state.sets.get(name, {}).get(group)
         if not l or not l.lights:
             return
-        self._forget()     # undo would take it off the light and not put it back in the comp
         stops, tint = l.stops, tuple(l.tint)
+        others = [s[group] for p, s in self.state.sets.items() if p != name]
+        if others and min(tint) < 0.01:
+            self.say("Not moved: this tint takes a colour away completely, and the other render layers couldn't get it back", 10000)
+            return
+        self._forget()     # undo would take it off the light and not put it back in the comp
         for path in l.lights:
             if stops:
-                passes.add_light_exposure(self.stage, path, stops, self.frame)
+                passes.add_light_exposure(self.stage, path, stops)
             if tint != (1.0, 1.0, 1.0):
                 passes.tint_light(self.stage, path, tint)
         l.stops, l.tint = 0.0, (1.0, 1.0, 1.0)
-        self.rows[group].sync()
+        for o in others:       # rounded: what was the same in every pass is exactly 0 and white again
+            o.stops, o.tint = round(o.stops - stops, 6), tuple(round(a / b, 6) for a, b in zip(o.tint, tint))
+        for row in self.rows.values():
+            row.sync()
         self.lights_edited()
         targets = {}
         for r in self.live_runs():
@@ -1361,6 +1549,7 @@ class Window(QtWidgets.QMainWindow):
             self._layer_dirty = False
             self.sync_sessions()
             self._stage_shown()
+        self._play_on()
         self._send_frame()
         for r in self.runs:
             s = r.session
@@ -1383,6 +1572,9 @@ class Window(QtWidgets.QMainWindow):
             self._look_made()
         self._change_film()
         self._change_frame()
+        if self.shown_frame != self.frame and not self._frame_wanted and not self._late() and not any(
+                r.held for r in self.live_runs()):
+            self.shown_frame, self.dirty = self.frame, True
         border = theme.UNLOCKED if self.unlocked else theme.MOVED if self.view_moved() else None
         if self.canvas.border != border:
             self.canvas.border = border
@@ -1409,13 +1601,13 @@ class Window(QtWidgets.QMainWindow):
                 self._film_failed = "%s: %s" % (r.name, ev["message"])
 
     def _read(self, r):
-        guides = [g.split("=")[0] for g in denoise.GUIDES] if self.guides else []
-        names = ["color", "primId"] + list(self.aov_names.values()) + guides
+        guides = [g.split("=")[0] for g in denoise.GUIDES] if r.guides else []
+        names = ["color", "primId"] + list(r.names.values()) + guides
         try:
             images, _ = r.session.read(names)
         except (RuntimeError, TimeoutError, ValueError, KeyError):
             return   # a server that doesn't have these AOVs yet: its next image will
-        groups = {key: images[name][..., :3] for key, name in self.aov_names.items()}
+        groups = {key: images[name][..., :3] for key, name in r.names.items()}
         ids = images["primId"].reshape(images["color"].shape[:2])
         color = np.array(images["color"])
         no_alpha = False
@@ -1434,7 +1626,7 @@ class Window(QtWidgets.QMainWindow):
         self.dirty = True
 
     def _gains(self, r, adjusted):
-        gains = self.state.gains(adjusted)
+        gains = self.state.gains(r.name, adjusted)
         if not adjusted:
             return gains
         for c in self.carry:
@@ -1451,7 +1643,7 @@ class Window(QtWidgets.QMainWindow):
         """[(rgb, alpha)] of the shown passes, front first, for one of VIEWS[:3]."""
         out = []
         for r in self.runs:
-            if not r.images or not self.state.pass_shown(r.name):
+            if not r.images or not self.state.pass_shown(r.name, self.shown_frame):
                 continue
             color = r.images["color"]
             if kind == 2:
@@ -1488,7 +1680,7 @@ class Window(QtWidgets.QMainWindow):
 
     def _guides(self):
         """Albedo and normals of the passes over each other, or None."""
-        shown = [r for r in self.runs if r.images and self.state.pass_shown(r.name)]
+        shown = [r for r in self.runs if r.images and self.state.pass_shown(r.name, self.shown_frame)]
         if not shown or not all(r.images["guides"] for r in shown):
             return None
         return {g: comp.over([(r.images["guides"][g], r.images["color"][..., 3]) for r in shown])[0]
@@ -1642,7 +1834,7 @@ class Window(QtWidgets.QMainWindow):
                 ("Denoise", "off" if not self.denoising() else
                  "%.0f ms (%s)" % (self.denoise_ms, self.denoiser.on) if self.denoise_ms is not None else None)):
             self._set_text(self.facts[name], text or "\u2013")
-        if self.selected and self.selected[0] == "pass" and self.selected not in self.rows:
+        if self.selected and self.selected[0] == "pass":
             self.props.about.setText(self.props.row.desc.text())
         failed = "Failed" in states
         self.facts["Status"].setStyleSheet("color: %s;" % theme.C["alert"] if failed else "")
@@ -1740,7 +1932,7 @@ class Window(QtWidgets.QMainWindow):
         for s in self._sessions():
             s.set_camera(matrix=None, path=path)
         self._mark_camera()
-        if self.selected is None or (self.selected[0] == "camera" and self.selected not in self.rows):
+        if self.selected is None or self.selected[0] == "camera":
             self.select(("camera", path))
         self.state.camera = path
         self._save_timer.start(400)
@@ -1801,6 +1993,14 @@ class Window(QtWidgets.QMainWindow):
             self.step_frame(-n if k == QtCore.Qt.Key_Left else n)
         elif k in (QtCore.Qt.Key_Home, QtCore.Qt.Key_End):
             self.step_frame(-1e9 if k == QtCore.Qt.Key_Home else 1e9)
+        elif k == QtCore.Qt.Key_Space:
+            self.play()
+        elif k in (QtCore.Qt.Key_B, QtCore.Qt.Key_N):
+            self.work_from(k == QtCore.Qt.Key_B)
+        elif k in (QtCore.Qt.Key_J, QtCore.Qt.Key_K):
+            self.step_key(-1 if k == QtCore.Qt.Key_J else 1)
+        elif k in (QtCore.Qt.Key_BracketLeft, QtCore.Qt.Key_BracketRight) and e.modifiers() & QtCore.Qt.AltModifier:
+            self.trim(k == QtCore.Qt.Key_BracketLeft)
         elif k == QtCore.Qt.Key_S:
             self.toggle_solo()
         elif k == QtCore.Qt.Key_Escape:

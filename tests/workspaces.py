@@ -1,10 +1,11 @@
 """The layer list, the timeline and Properties.  python tests/workspaces.py [--check stage|window] [--device cpu|gpu] [--shots DIR]
 
-stage: keys are set and taken away on the lighting layer, also over keys of the shot.
-window: there is one list, in the panel or in the timeline; keys show and can be clicked; sliders,
-typed numbers, solo, the filter, closed sections and hover descriptions; the workspace is remembered.
+stage: keys are set, moved and taken away on the lighting layer, also over keys of the shot; the saved comp.
+window: render layers open to lights and values, each with its own light settings; keys, zoom, the work
+area, playing and trimming; sliders, typed numbers, solo, the search, hover descriptions; what is remembered.
 """
 import argparse
+import json
 import os
 import sys
 import tempfile
@@ -77,11 +78,53 @@ def stage_checks():
         check(not keys(p, "translate") and Gf.IsClose(was, now, 1e-5), "%s: and so does taking it away" % p)
     passes.toggle_key(st, "/C", "focus", 7)
     check(keys("/C", "focus") == [7.0], "a camera's focus gets a key")
+    passes.toggle_key(st, "/L", "exposure", 2)
+    passes.toggle_key(st, "/L", "color", 2)
+    at = lambda: (L.GetExposureAttr().Get(2), L.GetIntensityAttr().Get(5), tuple(L.GetColorAttr().Get(2)))
+    was = at()
+    passes.add_light_exposure(st, "/L", 2.0)
+    passes.tint_light(st, "/L", (1.0, 0.5, 0.25))
+    check(at() == (was[0] + 2, was[1], (1.0, 0.5, 0.25)) and keys("/L", "exposure") == [2.0] == keys("/L", "color"),
+          "To light changes the keys of an animated light")
+    passes.add_light_exposure(st, "/L", -2.0)
+    passes.set_light_value(st, "/L", "exposure", 1.0, 9)
+    passes.move_key(st, "/L", ["exposure", "intensity"], 9, 4)
+    check(keys("/L", "exposure") == [2.0, 4.0] and L.GetExposureAttr().Get(4) == 1.0 and keys("/L", "intensity") == [5.0, 8.0],
+          "a key can be moved, with its value")
+    passes.move_key(st, "/M", ["translate", "rotate"], 1, 2)
+    check(not keys("/M", "translate"), "where there is none nothing is made")
     check(base.ExportToString() == before, "the shot itself is as it was")
 
 
+def state_checks():
+    from punk_manager import comp
+    groups = [("Key", ["/K"]), ("Rim", ["/R"])]
+    old = comp.State()
+    path = os.path.join(tmp.name, "old.comp.json")
+    with open(path, "w") as fh:
+        json.dump({"layers": {"Key": {"stops": 1.0}}, "passes": {"a": {"on": True}}}, fh)
+    old.load(path)
+    old.set_groups(groups, ["a", "b"])
+    check([old.sets[p]["Key"].stops for p in "ab"] == [1.0, 1.0] and not old.sets["a"]["Rim"].adjusted(),
+          "settings of an older file go to every render layer")
+    old.sets["a"]["Key"].stops = -2.0
+    old.sets["b"]["Key"].reset()
+    old.sets["b"]["Rim"].solo = True
+    old.passes["a"].update({"in": 10.0, "out": 20.0})
+    old.work, old.opened = (5.0, 9.0), {("pass", "a"), ("light", "a", "Key")}
+    new = comp.State()
+    old.save(path)
+    new.load(path)
+    new.set_groups(groups, ["a", "b"])
+    check(new.sets["a"]["Key"].stops == -2.0 and not new.sets["b"]["Key"].adjusted() and new.sets["b"]["Rim"].solo and
+          new.work == (5.0, 9.0) and new.opened == old.opened, "saved and read, each keeps its own")
+    gains = new.gains("a"), new.gains("b")
+    check(gains[0]["Rim"] is not None and gains[1]["Key"] is None, "a solo counts in its own render layer")
+    check([new.pass_shown("a", f) for f in (9, 10, 20, 21)] == [False, True, True, False], "outside its bar a render layer isn't seen")
+
+
 def window_checks():
-    from punk_manager import app, comp, layers, theme
+    from punk_manager import app, comp, theme
     from PySide6 import QtTest
     Q, T = app.QtCore, QtTest.QTest
     st = Usd.Stage.Open(shot)
@@ -122,24 +165,32 @@ def window_checks():
     def apart(x, y):
         return float(np.abs(x - y).mean() / max(1e-9, y.mean()))
 
+    def blocks(x):
+        """Means of 8x8 pixels: two renders of the same differ by noise."""
+        h, w = x.shape[0] // 8 * 8, x.shape[1] // 8 * 8
+        return x[:h, :w].reshape(h // 8, 8, w // 8, 8, 3).mean(axis=(1, 3))
+
     def shown(name):
         if a.shots:
             os.makedirs(a.shots, exist_ok=True)
             win.grab().save(os.path.join(a.shots, name + ".png"))
     first = picture()
-    lists = lambda: [w for w in win.findChildren(layers.LayerList)]
-    check(win.left.isVisible() and not win.timeline.isVisible() and win.frame_slider.isVisible() and len(lists()) == 1,
-          "Light: the list beside the picture, a frame slider under it")
-    check(win.rows["Key"].height() == 42 and win.rows["Key"].desc.text() == "Rect light, 5600 K", "a row has its description under the name")
-    icons = [win.rows[n].icon.name for n in ("Key", "Rim", "Dome", "other")]
+    FRONT, BACK = ("light", "front", "Key"), ("light", "back", "Key")
+    check(win.left.isVisible() and win.timeline.isVisible() and not win.side.rows and not win.layers.camera_rows and
+          set(win.camera_rows) == {"/World/Cam"} and set(win.effect_rows) == {"film", "denoise"},
+          "Light: cameras and effects at the left, the render layers in the timeline, nothing twice")
+    row = win.rows["front", "Key"]
+    check(list(win.pass_rows) == ["front", "back"] and len(win.rows) == 8 and row.desc.text() == "Rect light, 5600 K",
+          "each render layer opens to its own lights")
+    icons = [win.rows["front", n].icon.name for n in ("Key", "Rim", "Dome", "other")]
     check(icons == ["layers/rect-light", "layers/distant-light", "layers/dome-light", "layers/no-group"], "each light has its type's icon")
     shown("workspace_light")
 
     # a light's own settings, by slider, by typing and by its diamond
-    T.mouseClick(win.rows["Key"], Q.Qt.LeftButton, pos=Q.QPoint(120, 20))
+    T.mouseClick(win.rows["front", "Key"], Q.Qt.LeftButton, pos=Q.QPoint(250, 12))
     ed = win.props.light
     row = ed.rows["exposure"][0]
-    check(win.selected == "Key" and ed.path == KEY, "a click selects")
+    check(win.selected == FRONT and ed.path == KEY, "a click selects")
     s, n = row.slider, len(win._undo)
     at = lambda v: Q.QPoint(int(s._x(v) + 6), 12)
     T.mousePress(s, Q.Qt.LeftButton, pos=at(0))
@@ -183,38 +234,158 @@ def window_checks():
     # the timeline
     win.workspaces["Animate"].click()
     spin(t=0.1)
-    check(win.timeline.isVisible() and not win.left.isVisible() and not win.frame_slider.isVisible() and len(lists()) == 1 and
-          win.timeline.isAncestorOf(win.layers) and win.rows["Key"].height() == 28, "Animate: the same list, as the timeline's names")
-    check(win.selected == "Key" and win.rows["Key"].selected, "the selection stays")
-    track = win.rows["Key"].track
-    check(track.keys == (1001.0, 1050.0) and win.camera_rows["/World/Cam"].track.keys, "the bars have the keys of lights and cameras")
+    check(win.timeline.isVisible() and not win.left.isVisible() and set(win.layers.camera_rows) == {"/World/Cam"} and
+          win.camera_rows is win.layers.camera_rows, "Animate: the cameras and effects are in the timeline too")
+    check(win.selected == FRONT and win.rows["front", "Key"].selected, "the selection stays")
+    lay = win.layers
+    track = win.rows["front", "Key"].track
+    check(track.keys == win.pass_rows["back"].track.keys == (1001.0, 1050.0), "the keys are on every line that has them in it")
     left = lambda w: w.mapTo(win, Q.QPoint(0, 0)).x()
-    check(left(track) == left(win.ruler) and track.width() == win.ruler.width(), "the ruler is over the bars")
-    T.mouseClick(track, Q.Qt.LeftButton, pos=Q.QPoint(int(track.span.x(1001, track.width())), 14))
+    check(left(track) == left(win.ruler) == left(win.zoom_bar) == left(win.work_bar) and track.width() == win.ruler.width(),
+          "the ruler is over the bars")
+
+    def drag(w, a, b):
+        """a, b: frames."""
+        at = lambda f: Q.QPoint(int(round(win.span.x(f, w.width()))), w.height() // 2)
+        T.mousePress(w, Q.Qt.LeftButton, pos=at(a))
+        for k in range(1, 6):
+            T.mouseMove(w, at(a + (b - a) * k / 5.0))
+        T.mouseRelease(w, Q.Qt.LeftButton, pos=at(b))
+        spin(t=0.05)
+    drag(track, 1001, 1001)
     check(win.frame == 1001, "a click on a key goes to its frame")
-    win.rows["Key"].fold.click()
-    lines = win.layers.key_rows["Key"]
-    check([k.name for k in lines] == ["exposure"] and lines[0].value.text() == "\u22121.50", "opened, a layer shows its animated values")
-    win.filter.setText("ri")
-    check([r.name.text() for r in win.layers.order if r.isVisible()] == ["Rim"] and not lines[0].isVisible(), "the filter")
-    win.filter.setText("")
-    shown("workspace_animate")
-    row.diamond.click()
+    light, values = ("light", "front", "Key"), ("group", "light", "front", "Key", KEY, "Light")
+    count = len(lay.items)
+    win.rows["front", "Key"].fold.click()
     spin(t=0.05)
-    check(win.rows["Key"].track.keys == (1050.0,), "a key taken away is gone from the bar")
+    check([r.text for r, _, _ in lay.items if hasattr(r, "text")] == ["Light", "Transform"] and not [
+        r for r in win.rows if r[0] == "back" and lay.is_open(("light",) + r)], "a light opens to groups of values, in its own render layer")
+    lay.open(values, True)
+    spin(t=0.05)
+    line = next(r for r, _, _ in lay.items if getattr(r, "name", None) == "exposure")
+    check(line.numbers[0].text() == "\u22121.50" and line.track.keys == (1001.0, 1050.0), "a group opens to the values")
+    line.numbers[0].setValue(-1.0)
+    spin(t=0.05)
+    check(ed.values["exposure"] == -1.0, "a value can be changed there")
+    line.numbers[0].setValue(-1.5)
+    spin(t=0.05)
+    n = len(win._undo)
+    drag(line.track, 1050, 1060)
+    check(passes.key_times(st, KEY)["exposure"] == [1001.0, 1060.0] and len(win._undo) == n + 1 and
+          win.pass_rows["front"].track.keys == (1001.0, 1060.0), "a key is dragged to another frame, as one undo")
+    win.canvas.setFocus()
+    T.keyClick(win, Q.Qt.Key_K)
+    at_key = win.frame
+    T.keyClick(win, Q.Qt.Key_J)
+    check((at_key, win.frame) == (1060.0, 1001.0), "J and K go from key to key")
     win.undo()
-    check(win.rows["Key"].track.keys == (1001.0, 1050.0), "undo brings it back")
+    check(passes.key_times(st, KEY)["exposure"] == [1001.0, 1050.0], "undo puts it back")
+    shown("workspace_animate")
+    win.pass_rows["front"].fold.click()
+    spin(t=0.05)
+    check(win.selected == ("pass", "front") and ("front", "Key") not in win.rows and ("back", "Key") in win.rows,
+          "a closed render layer hides its lights, and is selected in place of one")
+    win.pass_rows["front"].fold.click()
+    spin(t=0.05)
+    check(len(lay.items) > count and lay.is_open(light), "opened again, it is as it was")
+    win.filter.setText("ri")
+    names = [r.name.text() for r, _, _ in lay.items if r.isVisible() and hasattr(r, "desc")]
+    check(names == ["front", "Rim", "back", "Rim"], "the search: %s" % names)
+    win.filter.setText("")
+    spin(t=0.05)
+
+    # zoom, work area, playing
+    span = win.span
+    win.set_frame(1020)
+    span.zoom(4)
+    x = span.x(1020, 800)
+    span.zoom(2)
+    check(abs(span.v1 - span.v0 - (span.end - span.first) / 8) < 1e-6 and abs(span.x(1020, 800) - x) < 1, "zoom stays around the frame shown")
+    win.set_frame(1090)
+    check(span.v0 <= 1090 <= span.v1, "the lines follow the frame")
+    T.mouseDClick(win.zoom_bar, Q.Qt.LeftButton)
+    check((span.v0, span.v1) == (span.first, span.end), "a double-click shows the whole shot")
+    drag(win.work_bar, span.first, 1010)
+    drag(win.work_bar, span.last, 1014)
+    check(span.work == (1010.0, 1014.0) == win.state.work, "the work area by its ends")
+    win.canvas.setFocus()
+    T.keyClick(win, Q.Qt.Key_Space)
+    seen = []
+    spin(lambda: seen.append(win.frame) or len(set(seen)) >= 6, 40)
+    was = win.playing
+    T.keyClick(win, Q.Qt.Key_Space)
+    order = [f for k, f in enumerate(seen) if k == 0 or f != seen[k - 1]]
+    check(was and not win.playing and order[1:6] == [1010.0, 1011.0, 1012.0, 1013.0, 1014.0], "Space plays the work area: %s" % order)
+    spin(lambda: False, 0.1)
+    win.play(True)
+    spin(lambda: win.frame == 1014, 40)
+    check(spin(lambda: win.frame == 1010, 40), "over and over")
+    win.step_frame(1)
+    check(not win.playing, "a step stops it")
+
+    # trimming a render layer
+    win.set_frame(1030)
+    whole = picture()
+    bar = win.pass_rows["front"].track
+    drag(bar, span.first, 1040)
+    gone = apart(picture(), whole)
+    check(win.state.passes["front"].get("in") == 1040 and gone > 0.01, "trimmed past this frame a render layer is not in the picture (%s, %.3f)" % (
+        win.state.passes["front"], gone))
+    win.set_frame(1040)
+    at_start = picture()
+    win.pass_rows["front"].set_ends(None, None)
+    check(apart(picture(), at_start) < 1e-3, "and from its first frame it is")
+    win.select(("pass", "front"))
+    T.keyClick(win, Q.Qt.Key_BracketRight, Q.Qt.AltModifier)
+    check(win.state.passes["front"].get("out") == 1040 and "in" not in win.state.passes["front"], "Alt+] ends it at this frame")
+    win.pass_rows["front"].set_ends(None, None)
+
+    # each render layer its own lights
+    win.select(FRONT)
+    whole = picture()
+    part = lambda name: np.array(next(x for r, x in zip(win.runs, win._stack(0)) if r.name == name)[0])
+    front, back = part("front"), part("back")
+    edits = [r.session.edit for r in win.runs]
+    win.rows["front", "Key"].spin.setValue(1.0)
+    check(apart(part("front"), front) > 0.05 and np.array_equal(part("back"), back) and edits == [r.session.edit for r in win.runs],
+          "a light changed in one render layer leaves it in the other, without a render")
+    bright = picture()
+    win.to_light("front", "Key")
+    spin(lambda: settled() and not win.carry)
+    check(apart(blocks(picture()), blocks(bright)) < 0.02 and apart(blocks(part("back")), blocks(back)) < 0.02,
+          "stops to the light: both look as before once they are rendered (%.3f, %.3f)" % (
+              apart(blocks(picture()), blocks(bright)), apart(blocks(part("back")), blocks(back))))
+    win.rows["front", "Key"].set_tint((1.0, 0.5, 0.25))
+    bright = picture()
+    win.to_light("front", "Key")
+    a_, b_ = (win.state.sets[n]["Key"] for n in ("front", "back"))
+    check(a_.stops == 0 and a_.tint == (1, 1, 1) and b_.stops == -1 and b_.tint == (1, 2, 4), "To light gives the other render layer the opposite")
+    spin(lambda: settled() and not win.carry)
+    check(apart(blocks(picture()), blocks(bright)) < 0.06 and apart(blocks(part("back")), blocks(back)) < 0.06,
+          "a tint too, roughly: RGB stands in for the light's spectrum; they look as before once they are rendered (%.3f, %.3f)" % (
+              apart(blocks(picture()), blocks(bright)), apart(blocks(part("back")), blocks(back))))
+    win.rows["front", "Key"].set_tint((1.0, 0.0, 0.0))
+    win.to_light("front", "Key")
+    check(win.state.sets["front"]["Key"].tint == (1.0, 0.0, 0.0), "a tint that can't be undone in the other isn't moved")
+    win.reset_layers()
 
     # solo, on the S key
     whole = picture()
     win.canvas.setFocus()
     T.keyClick(win, Q.Qt.Key_S)
-    check(win.state.layers["Key"].solo and win.rows["Key"].desc.text() == "Solo, rect light, 5600 K" and apart(picture(), whole) > 0.01,
-          "S solos the selected light, and its description says so")
-    T.keyClick(win, Q.Qt.Key_S)
-    check(not win.state.layers["Key"].solo and apart(picture(), whole) < 1e-3, "and again: no longer")
+    solo = win.rows["front", "Key"]
+    check(solo.layer.solo and solo.solo_button.isChecked() and solo.desc.text().startswith("Solo, rect light") and
+          not win.state.sets["back"]["Key"].solo and apart(picture(), whole) > 1e-3, "S solos the selected light in its render layer")
+    solo.solo_button.click()
+    check(not solo.layer.solo and apart(picture(), whole) < 1e-3, "its button ends that")
     titles = lambda key: [x.text().split("\t")[0] for x in win.row_menu(key).actions() if x.text()]
-    check(titles("Key") == ["Solo", "Split into parts", "To light", "Reset"] and titles(("pass", "back")) == ["Solo"], "the right-click menus")
+    check(titles(FRONT) == ["Solo", "Split into parts", "To light", "Reset"] and titles(("pass", "back")) == [
+        "Solo", "Begin at this frame", "End at this frame", "Whole shot"], "the right-click menus")
+    win.split_group("front", "Key", True)
+    check(("front", "Key", "Diffuse") in win.rows and ("back", "Key", "Diffuse") not in win.rows and spin(
+        lambda: settled() and ("Key", "Diffuse") in win.runs[0].images["groups"]), "a light is split in one render layer")
+    check(("Key", "Diffuse") not in win.runs[1].images["groups"] and apart(blocks(picture()), blocks(whole)) < 0.03, "and the picture is the same")
+    win.split_group("front", "Key", False)
 
     # Properties
     shape = ed.sections[1]
@@ -246,13 +417,17 @@ def window_checks():
     win.close()
     win = window()
     check(win.state.workspace == "Animate" and win.timeline.isVisible() and win.toggles["bottom"].isChecked(), "a new window opens in the same workspace")
+    check(win.span.work == (1010.0, 1014.0) and win.layers.is_open(FRONT), "with its work area and what was open")
+    win.toggles["left"].click()
+    check(win.left.isVisible() and not win.layers.camera_rows and win.side.camera_rows, "the cameras go back to the left when that is shown")
     win.toggles["bottom"].click()
-    check(win.left.isVisible() and win.workspaces["Light"].isChecked(), "closing the timeline puts the list back beside the picture")
+    check(not win.timeline.isVisible() and win.frame_slider.isVisible(), "the timeline can be closed, and the frame is under the picture")
     win.close()
 
 
 if a.check != "window":
     stage_checks()
+    state_checks()
 if a.check != "stage":
     window_checks()
 print("%d failed" % len(fails) if fails else "all passed")

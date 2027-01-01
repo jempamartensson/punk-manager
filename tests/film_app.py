@@ -159,7 +159,7 @@ try:
             win.look.title, np.round(balance(lin1), 2), np.round(balance(lin0), 2)))
         check(right(balance(lin0), balance(lin1)), "%d pictures on the way, each with its own look" % len(seen))
         print("      film picked to the first picture on it: %.1f s" % first)
-        check(win.props.comp.film and win.layers.effect_rows["film"].on.isChecked() and win.look_button.text() == win.look.title,
+        check(win.props.comp.film and win.effect_rows["film"].on.isChecked() and win.look_button.text() == win.look.title,
               "tint is marked, the button says %s" % win.look_button.text())
 
         other = next((p for p in win.films.prints() if p is not win.look.print), None)

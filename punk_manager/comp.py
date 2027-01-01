@@ -91,34 +91,48 @@ class Layer:
 
 
 class State:
-    """What the artist set in the comp. Light groups are the same in every
-    pass (each pass is lit by the same lights), so there is one set of layers."""
+    """What the artist set in the comp. Each pass (render layer) has its own
+    set of layers, one for every light group."""
 
     def __init__(self):
-        self.layers = {}      # group name -> Layer, in the order shown
-        self.passes = {}      # pass name -> {"on": bool, "solo": bool}
+        self.sets = {}        # pass name -> {group name: Layer}, in the order shown
+        self._kept = {}       # the same as read from the file, until set_groups
+        self._shared = {}     # group name -> settings, from a file older than the sets: every pass starts with them
+        self.passes = {}      # pass name -> {"on": bool, "solo": bool, "in": frame, "out": frame}
+        self.work = None      # (first, last) frame that is played; None: the whole shot
+        self.opened = None    # the keys of the open rows of the timeline; None: never chosen
         self.denoise = False  # the comp window shows denoised pictures
         self.camera = ""      # the one picked in the comp window's menu
         self.lock_view = False    # the mouse doesn't move the view away from the camera
         self.workspace = "Light"  # the set of panels shown
         self.look = {}        # the chosen {"film", "print"} or {"display", "view"}; empty: never chosen
 
-    def set_groups(self, groups):
-        """groups: [(name, [light paths])]. Keeps the settings of groups that stay."""
-        old = self.layers
-        self.layers = {}
-        for name, lights in list(groups) + [(OTHER, [])]:
-            layer = old.get(name) or Layer(name)
-            layer.lights = list(lights)
-            self.layers[name] = layer
+    def set_groups(self, groups, names):
+        """groups: [(name, [light paths])], names: the passes. Keeps the settings of groups that stay."""
+        before, self.sets = self.sets, {}
+        for p in names:
+            old, kept, self.sets[p] = before.get(p, {}), self._kept.get(p, self._shared), {}
+            for name, lights in list(groups) + [(OTHER, [])]:
+                layer = old.get(name)
+                if layer is None:
+                    layer = Layer(name)
+                    if p not in before and name in kept:
+                        layer.from_json(kept[name])
+                layer.lights = list(lights)
+                self.sets[p][name] = layer
 
-    def gains(self, adjusted=True):
-        """RGB multipliers (None: left out) by group name and by (group, part).
+    def every(self, group=None):
+        """The layers of all passes, or those of one group."""
+        return [l for s in self.sets.values() for g, l in s.items() if group in (None, g)]
+
+    def gains(self, name, adjusted=True):
+        """A pass's RGB multipliers (None: left out) by group name and by (group, part).
         Both are always there: after a split or a join, the images of the
         other kind are still shown until the servers have rendered the new one."""
-        solo = adjusted and any(l.soloed() for l in self.layers.values())
+        layers = self.sets[name]
+        solo = adjusted and any(l.soloed() for l in layers.values())
         out = {}
-        for name, l in self.layers.items():
+        for name, l in layers.items():
             if not adjusted:
                 g = (1.0, 1.0, 1.0)
             elif not l.on or (solo and not l.soloed()):
@@ -136,16 +150,20 @@ class State:
                     out[name, pname] = tuple(a * b for a, b in zip(g, p.gain()))
         return out
 
-    def images(self):
-        """The images the comp needs: group names, and (group, part) for split ones."""
+    def images(self, name):
+        """The images the comp needs of a pass: group names, and (group, part) for split ones."""
         out = []
-        for name, l in self.layers.items():
+        for name, l in self.sets[name].items():
             out += [(name, p) for p in l.parts] if l.split else [name]
         return out
 
     def to_json(self):
-        out = {"layers": {n: l.to_json() for n, l in self.layers.items() if l.adjusted() or l.split},
+        out = {"passLayers": {p: {n: l.to_json() for n, l in s.items() if l.adjusted() or l.split} for p, s in self.sets.items()},
                "passes": self.passes}
+        if self.work:
+            out["workArea"] = list(self.work)
+        if self.opened is not None:
+            out["opened"] = sorted(list(k) for k in self.opened)
         if self.denoise:
             out["denoise"] = True
         if self.lock_view:
@@ -158,13 +176,20 @@ class State:
             out["look"] = self.look
         return out
 
-    def pass_shown(self, name):
+    def trimmed(self, name, frame):
+        """Is the frame outside the layer's bar?"""
+        p = self.passes.get(name, {})
+        return frame is not None and not p.get("in", frame) <= frame <= p.get("out", frame)
+
+    def pass_shown(self, name, frame=None):
         solo = any(p.get("solo") for p in self.passes.values())
         p = self.passes.get(name, {})
+        if self.trimmed(name, frame):
+            return False
         return bool(p.get("solo")) if solo else p.get("on", True)
 
     def is_adjusted(self):
-        return any(l.adjusted() for l in self.layers.values())
+        return any(l.adjusted() for l in self.every())
 
     # -- kept next to the lighting layer ------------------------------------
     def save(self, path):
@@ -180,8 +205,11 @@ class State:
                 data = json.load(fh)
         except (OSError, ValueError):
             return
-        for name, d in (data.get("layers") or {}).items():
-            self.layers.setdefault(name, Layer(name)).from_json(d)
+        self._shared = dict(data.get("layers") or {})
+        self._kept = dict(data.get("passLayers") or {})
+        work, opened = data.get("workArea"), data.get("opened")
+        self.work = tuple(float(v) for v in work) if work else None
+        self.opened = {tuple(k) for k in opened} if opened is not None else None
         self.passes = dict(data.get("passes") or {})
         self.look = dict(data.get("look") or {})
         self.denoise = bool(data.get("denoise"))
