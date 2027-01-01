@@ -68,29 +68,37 @@ export HOUDINI_PATH="$HOME/dev/pbrt_hydra/houdini;&"
 punk-manager app /tmp/pm/shot_010.usda        # --pass NAME to start with only that one, --device gpu
 ```
 
-**Camera** goes to another of the shot's cameras without starting a server again, and is remembered per shot
-(`--camera` goes before that). An orange border shows that the view was moved away from the
-camera. R goes back to it; so does a right-click on the camera, which can also hold the view there. The
-**padlock** beside the camera's name opens the camera itself: moving the view then moves it, saved in the lighting layer
-(Ctrl+Z takes it back). Check: `tests/camera_move.py`. `punk-manager render` doesn't use it: that takes
-`--camera`, or `"camera"` in `punk_manager.json`. Check: `tests/camera_menu.py`.
+The window has two workspaces, in the top bar. **Light** has the layer list, the picture and the properties. **Animate**
+opens the timeline, and the layer list becomes its name column. The three buttons beside Save EXR show or hide a panel.
+Rest the pointer on anything for what it does; everything else is in the menu under *Punk-Manager*. The look is Punk UI
+(`~/dev/punk-ui`), in IBM Plex Sans: `sudo apt install fonts-ibm-plex`. Check: `tests/workspaces.py`.
 
-Each pass that is on has its own render server. **Layers** has a row per pass (on, solo) and per light group: on, solo,
-exposure in stops, tint. Drag a blue number sideways (Shift: faster, Ctrl: finer) or click it to type; the bar beside it
-is the same exposure. **Properties** shows the selected row,
-and for a light group the light itself: exposure, intensity, colour, temperature, size, position and rotation. Those are
-written to the lighting layer and rendered; Ctrl+Z takes them back. Check: `tests/light_edit.py`. Above that are the
-camera's depth of field, on or off, and focus distance, written to the lighting layer too. Check: `tests/camera_dof.py`. The **ruler** under
-the picture goes to another frame: drag it, or use Left and Right (Shift: ten frames), Home and End. Check: `tests/frames.py`. These change the picture without a render; **To light** moves them onto the
-light and renders it. The arrow on a row splits a light into diffuse, specular, refraction, volume
-and what is seen directly, each with its own controls. **Save EXR** (Ctrl+S) writes the linear comp to
-`renders/live_comp/`, a new version each time. **View** switches between the comp, the comp without your changes, the
-renderer's beauty and two difference views (beauty − unadjusted should be black); **Wipe** compares
-two of them. Mouse and keys are as in `view` below, plus `1`–`5` for the views and `F5` for new
-servers. Comp settings are saved next to the lighting layer (`*.comp.json`).
+**The layer list** has the shot's cameras, the effects (Film, Denoise), the light groups and the passes; each pass that is
+on has its own render server. The number on a light is its exposure in the comp, in stops. Drag a number sideways (Shift:
+faster, Ctrl: finer) or click it to type. A right-click has Solo (also the S key), and for a light Split into parts
+(diffuse, specular, refraction, volume and what is seen directly), To light and Reset.
+
+**Properties** shows the selected layer. For a light, *In the comp* changes the picture without a render, and **To light**
+moves that onto the light and renders it. Below are the light's own settings: exposure, intensity, colour, temperature,
+shape and transform. They are written to the lighting layer and rendered; Ctrl+Z takes them back. Check:
+`tests/light_edit.py`. The diamond beside a setting sets a **key** on this frame or takes it away; an animated setting gets
+a key with every change. The timeline shows the keys; click one to go to its frame.
+
+Double-click a **camera** to look through it, without starting a server again. It is remembered per shot (`--camera` goes
+before that). An orange border shows that the view was moved away from the camera; R goes back. The **padlock** on its
+row opens the camera itself: the border is red and moving the view moves the camera, saved in the lighting layer. Its
+properties have depth of field and focus. `punk-manager render` doesn't use the choice: that takes `--camera`, or
+`"camera"` in `punk_manager.json`. Checks: `tests/camera_menu.py`, `tests/camera_move.py`, `tests/camera_dof.py`.
+
+**Under the picture** are the image shown (the comp, the comp without your changes, the renderer's beauty and two difference
+views; beauty − unadjusted should be black), the **wipe** between two of them, the frame, the view's exposure and its
+colours. Left and Right step a frame (Shift: ten), Home and End go to the first and last. Check: `tests/frames.py`. Mouse
+and keys are as in `view` below, plus `1`–`5` for the images and `F5` for new servers. **Save EXR** (Ctrl+S) writes the
+linear comp to `renders/live_comp/`, a new version each time. Comp settings are saved next to the lighting layer
+(`*.comp.json`).
 
 Laying passes over each other needs Punk Ray patch 196 or later (a dome the camera doesn't see); on
-an older one the front pass covers the rest and the status line says so. Checks: `tests/comp_check.py SHOT`, and
+an older one the front pass covers the rest and a note over the picture says so. Checks: `tests/comp_check.py SHOT`, and
 `tests/comp_flicker.py SHOT` for steady brightness while edits render on a busy machine.
 
 The **colour** button under the picture picks how the picture is shown: the views of an OpenColorIO config, ACES 2.0 SDR
@@ -99,7 +107,7 @@ first. The config is `$OCIO`, else `"ocio"` in `punk_manager.json`, else Houdini
 something changes or renders, ACES views are drawn through a table, mostly within one 8-bit step; the
 exact picture follows when the render is done. Saved EXRs stay linear. Check: `tests/display_check.py`.
 
-**Film** is in the same menu (Punk Ray only). A film stock is rendered, so picking one starts new servers and the
+**Film** is in the same menu and a layer in the list (Punk Ray only). A film stock is rendered, so picking one starts new servers and the
 old picture stays until every pass is on it; the **Print** it is shown on changes without a render. The stocks
 are those in `$PUNKRAY_FILM_DIR` and Punk Ray's own synthetic ones. The looks are made by Punk Ray's
 `tools/filmsim`; set `"filmSim"` to that folder if the app doesn't find it. On film, a tint in the comp (≈) is only

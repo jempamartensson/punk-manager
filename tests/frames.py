@@ -122,6 +122,8 @@ def mouse(kind, frame, button, buttons):
 
 
 left, none = Q.Qt.LeftButton, Q.Qt.NoButton
+win.set_workspace("Animate")      # the ruler is the timeline's
+spin(win, lambda: False, 0.1)
 mouse(Q.QEvent.MouseButtonPress, 1050, left, left)
 for f in range(1048, 1000, -1):
     mouse(Q.QEvent.MouseMove, f, none, left)

@@ -4,8 +4,3 @@ Licensed under the Apache License, Version 2.0 (LICENSE).
 
 Punk-Manager uses OpenUSD, Qt for Python (PySide), NumPy, OpenImageIO and oneTBB
 from your own installs; none of them is included here. Each has its own license.
-
-The main window's colours, sizes and layout (punk_manager/theme.py) follow EffectCraft,
-https://github.com/storytold/effectcraft
-Copyright (c) 2026 ArtCraft Team and the EffectCraft contributors.
-Licensed under the MIT License or the Apache License, Version 2.0; used here under the latter.

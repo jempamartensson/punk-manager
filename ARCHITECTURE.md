@@ -640,6 +640,8 @@ tests). Alpha isn't filtered.
 
 ### 4.8 The window's look (2026-12-28; step 1 agreed and built)
 
+*Replaced by 4.13 on 2027-01-01: the look, the panels and where things are. Kept for the reasons.*
+
 Jens: copy how EffectCraft looks (an open-source After Effects-style app, MIT or Apache-2.0). Its colours,
 sizes and layout are used, in Qt; no code, icons or branding. `theme.py` has the colours and the small widgets.
 
@@ -712,6 +714,24 @@ moving the view moves the camera, and its new place is written to the lighting l
 - The transform keeps its form as in 4.9. An animated camera gets a key at the frame. One animated in several steps can't
   be moved, and its padlock doesn't open (Moore Lane's `MASTER_cameraExtended`).
 - **Check:** `tests/camera_menu.py`, `tests/camera_move.py`.
+
+### 4.13 Punk UI: workspaces, one layer list, the timeline (2027-01-01; agreed and built)
+
+The window follows `~/dev/punk-ui/DESIGN.md`. Jens: the Light and Animate workspaces now; Solo by right-click and S; no
+colour labels on lights; the red and orange warnings stay.
+
+- **Where:** `theme.py` has the tokens, hover descriptions and small widgets, `layers.py` the list and the timeline's rows,
+  `properties.py` the right panel, `app.py` the window. `punk_manager/design/` is a copy of the tokens and icons, made by
+  `tools/sync_design.py`: change them in punk-ui.
+- **One list.** `LayerList` is one widget that moves between the left panel and the timeline and builds its rows for
+  either. There is no camera menu any more: cameras are layers.
+- **Keys.** `passes.key_times` reads them from the stage, for lights and cameras. `passes.toggle_key` writes one on the
+  lighting layer, with the shot's own keys copied there first, as in 4.9. When the last key goes, the value stays. Settings
+  in the comp have no diamond: they can't be animated. Bars span the whole shot, as a layer has no in and out.
+- **Messages** and the render state are over the picture, bottom left. Timings are in a pass's properties.
+- **Not yet:** the Everything workspace (media, tools beside the picture), dragging keys in the timeline, and keys on a
+  camera's place other than by moving it with the padlock open.
+- **Check:** `tests/workspaces.py`.
 
 ## 5. Open questions for Jens
 
@@ -1049,3 +1069,7 @@ PERFPLAN.)
 - **2026-12-28, the padlock: moving a camera with the view** (4.12). `tests/camera_move.py` and the other window tests pass on the
   CPU and GPU. **Found with it, fixed in Punk Ray the same day:** a light-group image that became entirely black kept its old
   content, so a light at intensity 0 or hidden stayed lit in the comp. `tests/light_edit.py` checks it.
+
+- **2027-01-01, Punk UI** (4.13). `tests/workspaces.py` and the other window tests pass on the CPU. **Fixed with it:** with a
+  real mouse, a click on a number didn't select it and a drag didn't change it: Qt gave it the focus before the press
+  arrived. `tests/light_edit.py` sends its events straight to the field and so never saw it.

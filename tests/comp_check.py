@@ -154,12 +154,12 @@ try:
         change = float(np.abs(adjusted - plain).mean())
         check(change > 1e-4, "+1 stop on %s changes the comp without a render (mean change %.4f, %.0f ms)" % (group, change, ms))
         shot("3_adjusted")
-        win.wipe_box.setCurrentIndex(2)
+        win._set_wipe(2)
         spin(0.1)
         shot("4_wipe")
-        win.wipe_box.setCurrentIndex(0)
+        win._set_wipe(0)
 
-        row.to_light.click()
+        win.to_light(group)
         jumps = []
         t = time.time()
 
@@ -197,7 +197,7 @@ try:
         group = a.group or win.groups[0][0]
         whole = {r.name: r.images["groups"][group].copy() for r in win.live_runs()}
         before = image(0)
-        win.rows[group].arrow.click()
+        win.split_group(group, not win.state.layers[group].split)
         keys = [(group, p) for p, _ in comp.PARTS]
         check(np.array_equal(image(0), before), "splitting %s keeps the picture until the parts arrive" % group)
 
@@ -224,12 +224,12 @@ try:
         check(float(np.abs(image(0) - same).mean()) > 1e-4, "and the picture changes")
         shot("7_split")
         row.spin.setValue(0.0)
-        row.solo.click()
+        win.toggle_solo((group, "Diffuse"))
         got = comp.reconstruct(r.images["groups"], win.state.gains())
         check(np.array_equal(got, r.images["groups"][group, "Diffuse"]), "solo on a part leaves only that part")
         shot("8_solo_part")
-        row.solo.click()
-        win.rows[group].arrow.click()
+        win.toggle_solo((group, "Diffuse"))
+        win.split_group(group, not win.state.layers[group].split)
         check(spin(until=lambda: converged() and all(group in r.images["groups"] for r in win.live_runs())),
               "joined again")
 

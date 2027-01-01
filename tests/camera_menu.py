@@ -27,6 +27,7 @@ usdenv.setup(cfg)
 cfg["serve"] = {"settings": {"pbrt:pixelSamples": 16}}
 from pxr import Gf, Usd, UsdGeom
 from punk_manager import app, comp, parts, passes, session
+from PySide6 import QtTest
 
 fails = []
 
@@ -95,8 +96,10 @@ def wheel():
 
 
 def right_click(path, text):
-    """Pick a line of the menu that a right-click on the camera in the Shot panel opens."""
-    win.tree.customContextMenuRequested.emit(win.tree.visualItemRect(win.camera_items[path]).center())
+    """Pick a line of the menu that a right-click on the camera in the layer list opens."""
+    row = win.camera_rows[path]
+    at = row.rect().center()
+    q.sendEvent(row, app.QtGui.QContextMenuEvent(app.QtGui.QContextMenuEvent.Mouse, at, row.mapToGlobal(at)))
     menu = q.activePopupWidget()
     act = next(x for x in menu.actions() if x.text() == text)
     if act.isEnabled():
@@ -109,9 +112,9 @@ fresh = None
 try:
     before = pictures()
     pids = [r.session.hello["pid"] for r in win.live_runs()]
-    names = [win.camera_box.itemText(i) for i in range(win.camera_box.count())]
-    check(names == ["Cam", "wide"] and win.camera_box.currentText() == "Cam", "the menu has the shot's cameras: %s" % names)
-    win.camera_box.setCurrentIndex(1)
+    names = [r.name.text() for r in win.camera_rows.values()]
+    check(names == ["Cam", "wide"] and "in view" in win.camera_rows[FIRST].about, "the list has the shot's cameras: %s" % names)
+    QtTest.QTest.mouseDClick(win.camera_rows[SECOND], app.QtCore.Qt.LeftButton)
     there = pictures()
     if a.shots:
         os.makedirs(a.shots, exist_ok=True)
@@ -164,8 +167,8 @@ try:
         win.grab().save(os.path.join(a.shots, "camera_locked.png"))
     right_click(FIRST, "Hold view at camera")
     pictures()
-    check(win.state.lock_view and str(win.camera) == FIRST and "held" in win.camera_items[FIRST].text(0) and
-          "held" not in win.camera_items[SECOND].text(0), "holding at another camera goes to that one")
+    check(win.state.lock_view and str(win.camera) == FIRST and "held" in win.camera_rows[FIRST].about and
+          "held" not in win.camera_rows[SECOND].about, "holding at another camera goes to that one")
     remembered = comp.State()
     remembered.load(win.state_path)
     check(remembered.lock_view, "holding is remembered")
@@ -177,7 +180,7 @@ try:
     saved = comp.State()
     saved.load(win.state_path)
     check(saved.camera == SECOND, "the choice is remembered: %s" % saved.camera)
-    win.camera_box.setCurrentIndex(0)
+    win.set_shot_camera(FIRST)
     again = pictures()
     check(again["front"]["color"].shape == before["front"]["color"].shape and
           np.abs(again["front"]["color"] - before["front"]["color"]).mean() / before["front"]["color"].mean() < 0.02,

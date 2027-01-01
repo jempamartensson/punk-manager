@@ -149,10 +149,10 @@ def window_checks():
     ed = win.props.light
     KEY, RIM, DOME = ("/World/Lights/" + n for n in ("Key", "Rim", "Dome"))
     win.select("Dome")
-    check(ed.path == DOME and "translate" not in ed.values and not ed.lines["width"][1].isVisible(),
+    check(ed.path == DOME and "translate" not in ed.values and ed.rows["width"][0].isHidden(),
           "a dome has a rotation, no position or size")
     win.select("Rim")
-    check(ed.path == RIM and ed.lines["angle"][1].isVisible(), "a distant light has an angle")
+    check(ed.path == RIM and not ed.rows["angle"][0].isHidden(), "a distant light has an angle")
     win.select("Key")
     check(near(ed.values["translate"], (-6, 8, 6)) and near(ed.values["rotate"], (-45, -40, 0)), "the key light's place is shown")
     last, texts = first, [layer.ExportToString()]

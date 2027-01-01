@@ -158,7 +158,7 @@ def window_checks():
     win.reset_camera()
     same(picture(), sharp, "back at the camera, still off")
     win.set_shot_camera("/World/Cam2")
-    check(ed.title.text().endswith("Cam2") and not ed.dof.isChecked(), "another camera shows its own settings")
+    check(win.props.title.text() == "Cam2" and not ed.dof.isChecked(), "another camera shows its own settings")
     ed.dof.click()
     check(not passes.camera_values(st, "/World/Cam", 1001)["dof"] and passes.camera_values(st, "/World/Cam2", 1001)["dof"],
           "a change is only for the camera that is looked through")

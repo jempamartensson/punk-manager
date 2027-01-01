@@ -2,12 +2,13 @@
 
 The image in the middle is not a renderer's beauty. Each live pass has a
 render server (a Session); its light-group AOVs are summed here, each with
-the exposure and tint set in the Layers panel, and the passes are laid over
-each other, front first. Changing a light's exposure in the panel changes the
+the exposure and tint set in the layer list, and the passes are laid over
+each other, front first. Changing a light's exposure in the list changes the
 picture at once, without a render; "To light" moves it onto the light.
 
   left drag    orbit        middle drag   pan        wheel   dolly
   R            back to the camera (an orange border: the view was moved away from it)
+  S            solo the selected layer
   F5           start new servers
   + / -        display exposure (the view only)
   1 .. 5       what the view shows (comp, unadjusted, beauty, the two differences)
@@ -30,11 +31,10 @@ except ImportError:  # an older USD build's Qt
 
 from pxr import Gf, Usd, UsdGeom
 
-from . import comp, config as cfgmod, denoise, develop, display, film as filmmod, passes, parts, session, theme
+from . import comp, config as cfgmod, denoise, develop, display, film as filmmod, layers, passes, parts, properties, session, theme
 from .view import Canvas, _rotation, _translation
 
 VIEWS = ("Comp", "Unadjusted", "Beauty", "Beauty - unadjusted", "Comp - unadjusted")
-NAME_WIDTH, SPIN_WIDTH, TINT_WIDTH, TO_LIGHT_WIDTH = 170, 52, 26, 56    # columns of the Layers panel
 
 
 class PassRun:
@@ -56,494 +56,94 @@ class PassRun:
 
 
 class WipeCanvas(Canvas):
-    """The image with a wipe line, and a border while the view isn't the camera's or moves it."""
+    """The image with a wipe line to drag, a border while the view isn't the camera's
+    or moves it, and a notice in its corner."""
 
+    wiped = QtCore.Signal(float)
     wipe = None   # 0..1 across the image, or None
     border = None  # its colour
+    back = theme.C["well"]
+    _wiping = False
+
+    def __init__(self):
+        super().__init__()
+        self.notice = theme.label("", "notice")
+        self.notice.setParent(self)
+        self.notice.setWordWrap(True)
+        self.notice.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+        self.notice.hide()
+
+    def notify(self, text, alert=False):
+        """What the app has to say, over the picture; empty: nothing."""
+        n = self.notice
+        if text != n.text() or not text:
+            n.setText(text)
+            n.setVisible(bool(text))
+            n.setStyleSheet("border-color: %s;" % theme.C["alert"] if alert else "")
+            self._place()
+
+    def _place(self):
+        n = self.notice
+        if n.text():
+            w = min(n.fontMetrics().horizontalAdvance(n.text()) + 34, self.width() - 24)
+            n.setFixedSize(w, n.heightForWidth(w))
+            n.move(12, self.height() - n.height() - 12)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place()
+
+    def _frame(self):
+        """Where the image is."""
+        scale = min(self.width() / self.image.width(), self.height() / self.image.height())
+        w, h = self.image.width() * scale, self.image.height() * scale
+        return QtCore.QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h)
+
+    def _on_line(self, e):
+        if self.wipe is None or self.image is None or e.button() != QtCore.Qt.LeftButton:
+            return False
+        r = self._frame()
+        return abs(theme._pos(e).x() - r.left() - self.wipe * r.width()) < 7
+
+    def mousePressEvent(self, e):
+        self._wiping = self._on_line(e)
+        if not self._wiping:
+            super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._wiping:
+            r = self._frame()
+            self.wiped.emit(min(1.0, max(0.0, (theme._pos(e).x() - r.left()) / max(1.0, r.width()))))
+        else:
+            super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        if self._wiping:
+            self._wiping = False
+        else:
+            super().mouseReleaseEvent(e)
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if self.image is None or (self.wipe is None and not self.border):
-            return
-        scale = min(self.width() / self.image.width(), self.height() / self.image.height())
-        w, h = self.image.width() * scale, self.image.height() * scale
         p = QtGui.QPainter(self)
-        if self.border:
-            pen = QtGui.QPen(QtGui.QColor(self.border), 3)
-            pen.setJoinStyle(QtCore.Qt.MiterJoin)
-            p.setPen(pen)
-            p.drawRect(QtCore.QRectF((self.width() - w) / 2 + 1.5, (self.height() - h) / 2 + 1.5, w - 3, h - 3))
-        if self.wipe is None:
-            return
-        x = (self.width() - w) / 2 + self.wipe * w
-        p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, 160), 1))
-        p.drawLine(QtCore.QPointF(x, (self.height() - h) / 2), QtCore.QPointF(x, (self.height() + h) / 2))
-
-
-class Row(QtWidgets.QWidget):
-    """One line of the Layers panel: switches, label colour, name, and what follows."""
-
-    changed = QtCore.Signal()
-    picked = QtCore.Signal(object)    # its key: the row was clicked
-
-    def __init__(self, key, number, name, color, indent=0):
-        super().__init__()
-        self.key, self.odd, self.selected = key, bool(number % 2), False
-        self.setFixedHeight(theme.ROW_H)
-        self.box = QtWidgets.QHBoxLayout(self)
-        self.box.setContentsMargins(8, 0, 8, 0)
-        self.box.setSpacing(4)
-        self.on = theme.Glyph("eye", "In the comp")
-        self.solo = theme.Glyph("solo", "Solo: only what is soloed")
-        self.arrow = theme.Glyph("twirl")
-        self.name = theme.label(name, "rowName")
-        self.name.setFixedWidth(NAME_WIDTH - indent)
-        for w in (self.on, self.solo, theme.Swatch(color)):
-            self.box.addWidget(w)
-        self.box.addSpacing(indent)
-        self.box.addWidget(self.arrow)
-        self.box.addWidget(self.name)
-
-    def select(self, on):
-        self.selected = on
-        self.update()
-
-    def mousePressEvent(self, e):
-        if e.button() == QtCore.Qt.LeftButton:
-            self.picked.emit(self.key)
-
-    def paintEvent(self, _e):
-        QtGui.QPainter(self).fillRect(self.rect(), QtGui.QColor(
-            theme.ROW_SELECTED if self.selected else theme.ROW_ALT if self.odd else theme.ROW))
-
-
-class PassRow(Row):
-    """One pass: live or not, solo, and how far its render is."""
-
-    live = QtCore.Signal(str, bool)
-
-    def __init__(self, run, state, number):
-        super().__init__(("pass", run.name), number, run.name, theme.PASS_LABEL)
-        self.state = state       # its {"on", "solo"} in the comp's state
-        self.on.setChecked(state.get("on", True))
-        self.on.setToolTip("Live and in the comp. Off: its render server is stopped.")
-        self.solo.setChecked(bool(state.get("solo")))
-        self.solo.setToolTip("Solo: only the soloed passes. The others stay live.")
-        keep = self.arrow.sizePolicy()
-        keep.setRetainSizeWhenHidden(True)
-        self.arrow.setSizePolicy(keep)
-        self.arrow.hide()
-        self.name.setToolTip(", ".join(run.pdef["prims"]) or "everything on the stage")
-        self.info = theme.label()
-        self.box.addWidget(self.info, 1)
-        self.on.toggled.connect(lambda v: self.live.emit(run.name, v))
-        self.solo.toggled.connect(self._solo)
-
-    def _solo(self, v):
-        self.state["solo"] = v
-        self.changed.emit()
-
-
-class LayerRow(Row):
-    """One light group: split, on, solo, exposure, tint, to light. Or one part
-    of a split group, which has no light to move its change to."""
-
-    apply = QtCore.Signal(str)
-    split = QtCore.Signal(str, bool)
-
-    def __init__(self, layer, key, number, color):
-        super().__init__(key, number, layer.name, color, 0 if layer.parts else 16)
-        self.layer = layer
-        self.arrow.setChecked(layer.split)
-        self.arrow.setToolTip("Split into diffuse, specular, refraction, volume and what is seen directly.\n"
-                              "Joined again, changes to the parts are kept but not used.")
-        keep = self.arrow.sizePolicy()
-        keep.setRetainSizeWhenHidden(True)
-        self.arrow.setSizePolicy(keep)
-        self.arrow.setVisible(bool(layer.parts))
-        self.name.setToolTip("\n".join(layer.lights) or "Light that belongs to no group")
-        self.spin = theme.HotNumber()
-        self.spin.setFixedWidth(SPIN_WIDTH)
-        self.spin.setToolTip("Exposure added in the comp, in stops.\n"
-                             "Drag sideways (Shift: faster, Ctrl: finer), or click to type.")
-        self.tint = QtWidgets.QToolButton()
-        self.tint.setFixedSize(TINT_WIDTH, 18)
-        self.tint.setFocusPolicy(QtCore.Qt.NoFocus)
-        self.to_light = QtWidgets.QToolButton()
-        self.to_light.setObjectName("link")
-        self.to_light.setText("To light")
-        self.to_light.setFixedWidth(TO_LIGHT_WIDTH)
-        self.to_light.setFocusPolicy(QtCore.Qt.NoFocus)
-        self.to_light.setToolTip("Move this exposure and tint onto the light and render it")
-        keep = self.to_light.sizePolicy()
-        keep.setRetainSizeWhenHidden(True)
-        self.to_light.setSizePolicy(keep)
-        self.to_light.setVisible(bool(layer.lights))
-        self.slider = theme.StopsBar(color)
-        for w in (self.spin, self.tint, self.to_light):
-            self.box.addWidget(w)
-        self.box.addWidget(self.slider, 1)
-        self.film = False
-        self.sync()
-        self.on.toggled.connect(self._on)
-        self.solo.toggled.connect(self._solo)
-        self.slider.valueChanged.connect(self._stops)
-        self.spin.valueChanged.connect(self._stops)
-        self.tint.clicked.connect(self.pick_tint)
-        self.to_light.clicked.connect(lambda: self.apply.emit(self.layer.name))
-        self.arrow.clicked.connect(lambda on: self.split.emit(self.layer.name, on))
-
-    def sync(self):
-        l = self.layer
-        for w, v in ((self.on, l.on), (self.solo, l.solo)):
-            w.blockSignals(True)
-            w.setChecked(v)
-            w.blockSignals(False)
-        for w in (self.slider, self.spin):
-            w.blockSignals(True)
-            w.setValue(l.stops)
-            w.blockSignals(False)
-        self.slider.setEnabled(l.on)
-        self.tint.setStyleSheet(tint_style(l.tint))
-        self.to_light.setEnabled(l.stops != 0.0 or tuple(l.tint) != (1.0, 1.0, 1.0))
-
-    def set_film(self, on):
-        """On film a tint is further from what the light would do."""
-        self.film = on
-        self.tint.setText("\u2248" if on else "")
-        self.tint.setToolTip("Tint in the comp. On film this is only roughly what the light would do:\n"
-                             "To light renders it, and the colour will shift a little." if on else "Tint in the comp")
-
-    def _on(self, v):
-        self.layer.on = v
-        self.slider.setEnabled(v)
-        self.changed.emit()
-
-    def _solo(self, v):
-        self.layer.solo = v
-        self.changed.emit()
-
-    def _stops(self, v):
-        self.layer.stops = float(v)
-        self.sync()
-        self.changed.emit()
-
-    def pick_tint(self, *_):
-        t = self.layer.tint
-        c = QtWidgets.QColorDialog.getColor(QtGui.QColor.fromRgbF(*[min(1.0, v) for v in t]), self, "Tint")
-        if c.isValid():
-            self.layer.tint = (c.redF(), c.greenF(), c.blueF())
-            self.sync()
-            self.changed.emit()
-
-    def reset(self):
-        self.layer.reset()
-        self.sync()
-        self.changed.emit()
-
-
-def tint_style(tint):
-    c = [max(0, min(255, int(255 * v / max(1.0, max(tint))))) for v in tint]
-    ink = "black" if 0.3 * c[0] + 0.6 * c[1] + 0.1 * c[2] > 110 else "white"
-    return "background: rgb(%d,%d,%d); color: %s; border: 1px solid #555; border-radius: 2px; padding: 0px;" % (*c, ink)
-
-
-def _srgb(v, back=False):
-    """Linear to sRGB for a colour on screen, or back."""
-    if back:
-        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
-    return 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
-
-
-class LightEditor(QtWidgets.QWidget):
-    """The settings of a light itself (4.9). It shows what is on the stage and
-    asks the window for changes; every change is rendered."""
-
-    edit = QtCore.Signal(str, str, object)    # light, setting, value
-    editing = QtCore.Signal(bool)             # one change in many steps begins, ends
-    dragging = QtCore.Signal(bool)            # the same, while a number is dragged
-
-    LABELS = {"exposure": "Exposure", "intensity": "Intensity", "color": "Colour", "temperature": "Temperature",
-              "width": "Width", "height": "Height", "radius": "Radius", "length": "Length", "angle": "Angle",
-              "normalize": "", "translate": "Position", "rotate": "Rotation"}
-    TIPS = {"exposure": "The light's own exposure, in stops", "temperature": "Used when it is ticked, times the colour",
-            "translate": "X, Y, Z, inside the light's parent", "rotate": "Degrees about X, Y, Z, inside the light's parent",
-            "angle": "How wide the light is in the sky, in degrees: larger is softer"}
-
-    def __init__(self):
-        super().__init__()
-        self.path = None
-        self.values = {}
-        N = theme.HotNumber
-        self.numbers = {
-            "exposure": [N(-30, 30, suffix=" stops")], "intensity": [N(0, 1e9, decimals=3, ratio=True)],
-            "temperature": [N(1000, 10000, 20, 0, " K")], "angle": [N(0, 360, 0.05, 2, "\u00b0")],
-            "translate": [N(-1e9, 1e9, 0.01, 3) for _ in range(3)],
-            "rotate": [N(-36000, 36000, 0.5, 2) for _ in range(3)]}
-        for name in ("width", "height", "radius", "length"):
-            self.numbers[name] = [N(0, 1e9, decimals=3, ratio=True)]
-        self.color = QtWidgets.QToolButton()
-        self.color.setFixedSize(40, 18)
-        self.color.setFocusPolicy(QtCore.Qt.NoFocus)
-        self.color.clicked.connect(self._pick)
-        self.checks = {"useTemperature": QtWidgets.QCheckBox(), "normalize": QtWidgets.QCheckBox("Normalize")}
-        self.checks["useTemperature"].setToolTip("Use the colour temperature")
-        self.checks["normalize"].setToolTip("Give the same light whatever its size")
-        self.grid = QtWidgets.QGridLayout(self)
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setColumnStretch(1, 1)
-        self.title = theme.label("Light", "section")
-        self.which = theme.Combo()
-        self.which.setFocusPolicy(QtCore.Qt.NoFocus)
-        self.which.setToolTip("The group has more than one light: the one to change")
-        self.which.currentIndexChanged.connect(lambda i: self._show(self.which.itemData(i)))
-        self.grid.addWidget(self.title, 0, 0, 1, 2)
-        self.grid.addWidget(self.which, 1, 0, 1, 2)
-        self.lines = {}
-        for i, (name, text) in enumerate(self.LABELS.items()):
-            holder = QtWidgets.QWidget()
-            row = QtWidgets.QHBoxLayout(holder)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(4)
-            if name == "temperature":
-                row.addWidget(self.checks["useTemperature"])
-            for w in self.numbers.get(name) or [self.color if name == "color" else self.checks[name]]:
-                row.addWidget(w, 1 if name in self.numbers else 0)
-            if name not in self.numbers:
-                row.addStretch(1)
-            holder.setToolTip(self.TIPS.get(name, ""))
-            head = theme.label(text)
-            self.grid.addWidget(head, i + 2, 0)
-            self.grid.addWidget(holder, i + 2, 1)
-            self.lines[name] = (head, holder)
-        for name, spins in self.numbers.items():
-            for s in spins:
-                s.valueChanged.connect(lambda _v, name=name: self._number(name))
-                s.dragging.connect(self.editing)
-                s.dragging.connect(self.dragging)
-        for name, box in self.checks.items():
-            box.setFocusPolicy(QtCore.Qt.NoFocus)
-            box.toggled.connect(lambda v, name=name: self.edit.emit(self.path, name, v))
-
-    def show_lights(self, paths):
-        """The lights of a group; the one shown stays when it is among them."""
-        keep = self.path if self.path in paths else (paths[0] if paths else None)
-        self.which.blockSignals(True)
-        self.which.clear()
-        for p in paths:
-            self.which.addItem(p.rsplit("/", 1)[-1], p)
-        self.which.setCurrentIndex(self.which.findData(keep))
-        self.which.blockSignals(False)
-        self.which.setVisible(len(paths) > 1)
-        self._show(keep)
-
-    def _show(self, path):
-        if path != self.path:
-            self.values = {}
-        self.path = path
-        self.setVisible(path is not None)
-        if path is not None:
-            self.refresh(self.window())
-
-    def refresh(self, win):
-        """Show the light as it is on the window's stage."""
-        if self.path is None or not isinstance(win, Window) or not win.stage.GetPrimAtPath(self.path):
-            return
-        v = self.values = passes.light_values(win.stage, self.path, win.frame, self.values.get("rotate"))
-        self.title.setText("Light: " + v["type"])
-        reach = win.light_reach(self.path) if "translate" in v else 5.0
-        for name, (head, holder) in self.lines.items():
-            shown = name in v and v[name] is not None
-            head.setVisible(shown)
-            holder.setVisible(shown)
-            holder.setEnabled(name not in v["fixed"])
-            keyed = name in v["animated"]
-            head.setText(self.LABELS[name] + (" \u25c6" if keyed else ""))
-            head.setToolTip("Animated in several steps: it can't be changed here" if name in v["fixed"] else
-                            "Animated: a change sets a key at frame %g" % win.frame if keyed else "")
-            if not shown or name not in self.numbers:
-                continue
-            for s, x in zip(self.numbers[name], v[name] if name in ("translate", "rotate") else (v[name],)):
-                if name == "translate":
-                    s.per_pixel = reach * 0.002
-                if not s.hasFocus():      # not under what is being typed
-                    s.blockSignals(True)
-                    s.setValue(x)
-                    s.blockSignals(False)
-        for name, box in self.checks.items():
-            box.blockSignals(True)
-            box.setChecked(bool(v.get(name)))
-            box.blockSignals(False)
-        self.numbers["temperature"][0].setEnabled(bool(v.get("useTemperature")))
-        c = v.get("color") or (1.0, 1.0, 1.0)
-        self.color.setStyleSheet(tint_style([_srgb(max(0.0, x) / max(1e-6, *c)) for x in c]))
-
-    def _number(self, name):
-        if name in ("translate", "rotate"):
-            # The others as they are on the stage: the numbers shown are rounded.
-            now, value = self.values[name], []
-            for s, x in zip(self.numbers[name], now):
-                value.append(s.value() if abs(s.value() - x) > 0.51 * 10.0 ** -s.decimals() else x)
-            value = tuple(value)
-        else:
-            value = self.numbers[name][0].value()
-        self.edit.emit(self.path, name, value)
-
-    def _pick(self, *_):
-        """The colour, live while the dialog is open. A colour over 1 keeps its strength."""
-        was, path = tuple(self.values["color"]), self.path
-        k = max(1.0, *was)
-        d = QtWidgets.QColorDialog(QtGui.QColor.fromRgbF(*[_srgb(max(0.0, v) / k) for v in was]), self)
-        d.setWindowTitle("Colour of " + path.rsplit("/", 1)[-1])
-        d.setOption(QtWidgets.QColorDialog.DontUseNativeDialog)
-        d.currentColorChanged.connect(lambda c: self.edit.emit(
-            path, "color", tuple(k * _srgb(v, True) for v in (c.redF(), c.greenF(), c.blueF()))))
-        self.editing.emit(True)
-        if not (d.exec() if hasattr(d, "exec") else d.exec_()):
-            self.edit.emit(path, "color", was)
-        self.editing.emit(False)
-        d.deleteLater()
-
-
-class CameraEditor(QtWidgets.QWidget):
-    """Depth of field of the camera the shot is seen through (4.11)."""
-
-    edit = QtCore.Signal(str, object)         # setting, value
-    dragging = QtCore.Signal(bool)
-
-    def __init__(self):
-        super().__init__()
-        self.values = {}
-        self.title = theme.label("Camera", "section")
-        self.dof = QtWidgets.QCheckBox()
-        self.dof.setFocusPolicy(QtCore.Qt.NoFocus)
-        self.dof.toggled.connect(lambda v: self.edit.emit("dof", v))
-        self.focus = theme.HotNumber(0.001, 1e9, 0.01, 3, ratio=True)
-        self.focus.setSpecialValueText("\u2013")     # at the lowest: the camera has none
-        self.focus.setToolTip("How far from the camera the picture is sharp, in scene units")
-        self.focus.valueChanged.connect(lambda v: self.edit.emit("focus", v))
-        self.focus.dragging.connect(self.dragging)
-        self.focus_head = theme.label("Focus distance")
-        grid = QtWidgets.QGridLayout(self)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setColumnStretch(1, 1)
-        grid.addWidget(self.title, 0, 0, 1, 2)
-        grid.addWidget(theme.label("Depth of field"), 1, 0)
-        grid.addWidget(self.dof, 1, 1)
-        grid.addWidget(self.focus_head, 2, 0)
-        grid.addWidget(self.focus, 2, 1)
-
-    def refresh(self, win):
-        """Show the camera as it is on the window's stage."""
-        prim = win.stage.GetPrimAtPath(str(win.camera)) if win.camera else None
-        self.setVisible(bool(prim))
-        if not prim:
-            return
-        v = self.values = passes.camera_values(win.stage, str(win.camera), win.frame)
-        self.title.setText("Camera: " + prim.GetName())
-        self.dof.blockSignals(True)
-        self.dof.setChecked(v["dof"])
-        self.dof.blockSignals(False)
-        self.dof.setText("f/%.3g" % v["fstop"] if v["dof"] and v["fstop"] else "")
-        self.dof.setEnabled(not v["lens"])
-        self.dof.setToolTip("This camera has a lens file: its blur is the lens's own" if v["lens"] else
-                            "Blur what is out of focus. Off: everything is sharp")
-        keyed = "focus" in v["animated"]
-        self.focus_head.setText("Focus distance" + (" \u25c6" if keyed else ""))
-        self.focus_head.setToolTip("Animated: a change sets a key at frame %g" % win.frame if keyed else "")
-        self.focus.setEnabled(v["dof"])
-        if not self.focus.hasFocus():      # not under what is being typed
-            self.focus.blockSignals(True)
-            self.focus.setValue(v["focus"])
-            self.focus.blockSignals(False)
-
-
-class Properties(QtWidgets.QWidget):
-    """The camera's settings, the comp settings of the selected row, which act
-    through the row itself, and the light's own settings."""
-
-    def __init__(self):
-        super().__init__()
-        self.row = None
-        self.setObjectName("plain")
-        self.camera = CameraEditor()
-        self.light = LightEditor()
-        self.light.hide()
-        self.light_line = theme.line()
-        col = QtWidgets.QVBoxLayout(self)
-        col.setContentsMargins(12, 8, 12, 8)
-        col.setSpacing(8)
-        self.empty = theme.label("Select a layer to see its properties")
-        self.empty.setAlignment(QtCore.Qt.AlignCenter)
-        self.empty.setWordWrap(True)
-        self.comp = QtWidgets.QWidget()
-        grid = QtWidgets.QGridLayout(self.comp)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setColumnStretch(1, 1)
-        self.reset = QtWidgets.QToolButton()
-        self.reset.setText("Reset")
-        self.reset.setObjectName("link")
-        self.reset.clicked.connect(lambda *_: self.row.reset())
-        self.spin = theme.HotNumber(suffix=" stops")
-        self.spin.valueChanged.connect(lambda v: self.row.spin.setValue(v))
-        self.tint = QtWidgets.QToolButton()
-        self.tint.setFixedSize(40, 18)
-        self.tint.clicked.connect(lambda *_: self.row.pick_tint())
-        self.to_light = QtWidgets.QPushButton("To light")
-        self.to_light.setToolTip("Move this exposure and tint onto the light and render it")
-        self.to_light.clicked.connect(lambda *_: self.row.to_light.click())
-        for w in (self.reset, self.tint, self.to_light):
-            w.setFocusPolicy(QtCore.Qt.NoFocus)
-        grid.addWidget(theme.label("Comp", "section"), 0, 0)
-        grid.addWidget(self.reset, 0, 1, QtCore.Qt.AlignRight)
-        grid.addWidget(theme.label("Exposure"), 1, 0)
-        grid.addWidget(self.spin, 1, 1)
-        grid.addWidget(theme.label("Tint"), 2, 0)
-        grid.addWidget(self.tint, 2, 1)
-        grid.addWidget(self.to_light, 3, 1)    # over both columns it would take the numbers' room
-        grid.setColumnMinimumWidth(0, 74)
-        self.about_title = theme.label("", "section")
-        self.about = theme.label()
-        self.about.setWordWrap(True)
-        self.about.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
-        self.line = theme.line()
-        for w in (self.camera, theme.line(), self.empty, self.comp, self.light_line, self.light, self.line, self.about_title, self.about):
-            col.addWidget(w)
-        col.addStretch(1)
-        self.show_row(None)
-
-    def refresh(self, win):
-        """Show the camera and the light as they are on the window's stage."""
-        self.camera.refresh(win)
-        self.light.refresh(win)
-
-    def show_row(self, row, title="", about=""):
-        self.row = row
-        layer = isinstance(row, LayerRow)
-        self.empty.setVisible(row is None)
-        self.comp.setVisible(layer)
-        self.line.setVisible(layer)
-        for w, text in ((self.about_title, title), (self.about, about)):
-            w.setText(text)
-            w.setVisible(row is not None)
-        lights = row.layer.lights if layer else []
-        self.light_line.setVisible(bool(lights))
-        self.light.show_lights(lights)
-        self.sync()
-
-    def sync(self):
-        if not isinstance(self.row, LayerRow):
-            return
-        l = self.row.layer
-        self.spin.blockSignals(True)
-        self.spin.setValue(l.stops)
-        self.spin.blockSignals(False)
-        self.tint.setStyleSheet(tint_style(l.tint))
-        self.tint.setText(self.row.tint.text())
-        self.tint.setToolTip(self.row.tint.toolTip())
-        self.to_light.setVisible(bool(l.lights))
-        self.to_light.setEnabled(self.row.to_light.isEnabled())
-        self.reset.setEnabled(l.adjusted())
+        if self.image is not None:
+            r = self._frame()
+            if self.border:
+                pen = QtGui.QPen(QtGui.QColor(self.border), 3)
+                pen.setJoinStyle(QtCore.Qt.MiterJoin)
+                p.setPen(pen)
+                p.drawRect(r.adjusted(1.5, 1.5, -1.5, -1.5))
+            if self.wipe is not None:
+                x = r.left() + self.wipe * r.width()
+                p.setPen(QtGui.QPen(theme.color("marker"), 1))
+                p.drawLine(QtCore.QPointF(x, r.top()), QtCore.QPointF(x, r.bottom()))
+                p.setRenderHint(QtGui.QPainter.Antialiasing)
+                theme.draw_handle(p, x - 6, r.center().y() - 9, 12, 18)
+        corners, inside = QtGui.QPainterPath(), QtGui.QPainterPath()
+        corners.addRect(QtCore.QRectF(self.rect()))
+        inside.addRoundedRect(QtCore.QRectF(self.rect()), 5, 5)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.fillPath(corners.subtracted(inside), theme.color("chrome"))
 
 
 class Window(QtWidgets.QMainWindow):
@@ -601,8 +201,7 @@ class Window(QtWidgets.QMainWindow):
         self.canvas = WipeCanvas()
         self.canvas.dragged.connect(self.on_drag)
         self.canvas.drag_changed.connect(self.on_drag_changed)
-        self.rows = {}            # group, or (group, part): its row
-        self.pass_rows = {}       # pass name: its row
+        self.canvas.wiped.connect(self._move_wipe)
         self.selected = None      # the key of the selected row
         # Changes to a light in Properties (4.9).
         self._frame_wanted = False    # the frame changed: pump() asks the servers for it
@@ -613,11 +212,11 @@ class Window(QtWidgets.QMainWindow):
         self._layer_save = QtCore.QTimer(self)
         self._layer_save.setSingleShot(True)
         self._layer_save.timeout.connect(self.save_layer)
-        self._build_viewer()
-        self._build_docks()
+        self._said = ("", 0.0)    # a message, and until when it is shown
+        self._last_film = None    # (film, print) and (display, view) that were on last,
+        self._last_screen = None  # for the Film layer's tick
+        self._build()
         self._build_menus()
-        self.status = QtWidgets.QLabel()
-        self.statusBar().addWidget(self.status, 1)
         self.resize(1600, 960)
 
         self.state.load(self.state_path)
@@ -629,10 +228,9 @@ class Window(QtWidgets.QMainWindow):
         for r in self.runs:
             p = self.state.passes.setdefault(r.name, {})
             p["on"] = (r.name in live) if live else p.get("on", True)
-        self._fill_layers()
-        self.resizeDocks([self.shot_dock, self.props_dock], [230, 270], QtCore.Qt.Horizontal)
-        self.resizeDocks([self.layer_dock], [290], QtCore.Qt.Vertical)
-        self.resizeDocks([self.render_dock, self.props_dock], [210, 700], QtCore.Qt.Vertical)
+        self.selected = ("camera", str(self.camera)) if self.camera else None
+        self.set_workspace(self.state.workspace)
+        self.canvas.setFocus()      # not the first button: the keys are the window's
         self._stamp_seen = self._stamp()
         self._exact = QtCore.QTimer(self)     # the exact colours, once nothing moves
         self._exact.setSingleShot(True)
@@ -640,7 +238,7 @@ class Window(QtWidgets.QMainWindow):
         self._exact.timeout.connect(self._draw_exact)
         if self.displays.problem:
             print(self.displays.problem, flush=True)
-            self.statusBar().showMessage(self.displays.problem, 15000)
+            self.say(self.displays.problem, 15000)
         self._save_timer = QtCore.QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.timeout.connect(lambda: self.state.save(self.state_path))
@@ -650,156 +248,289 @@ class Window(QtWidgets.QMainWindow):
         self.sync_sessions()
 
     # -- widgets -----------------------------------------------------------
-    def _build_viewer(self):
-        """The middle: the picture, with its controls under it."""
-        strip = QtWidgets.QWidget()
-        strip.setFixedHeight(36)
-        bar = QtWidgets.QHBoxLayout(strip)
-        bar.setContentsMargins(8, 4, 8, 4)
-        bar.setSpacing(6)
-        self.camera_box = theme.Combo()
-        self.camera_box.setToolTip("The shot's cameras. An orange border: the view was moved away from the camera.\n"
-                                   "R goes back to it. Right-click to hold the view there.")
-        self.camera_box.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
-        self.camera_box.customContextMenuRequested.connect(
-            lambda p: self.camera and self.camera_menu(str(self.camera)).popup(self.camera_box.mapToGlobal(p)))
-        self.camera_box.setMaxVisibleItems(30)
+    @property
+    def rows(self):
+        """group, or (group, part): its row."""
+        return self.layers.rows
+
+    @property
+    def pass_rows(self):
+        return self.layers.pass_rows
+
+    @property
+    def camera_rows(self):
+        return self.layers.camera_rows
+
+    @property
+    def padlock(self):
+        """The one on the camera that is looked through."""
+        return self.camera_rows[str(self.camera)].lock
+
+    def _build(self):
+        """The top bar; the layers, the picture and the properties; the timeline."""
         paths = [str(p) for p in parts.camera_paths(self.stage)]
         if self.camera and str(self.camera) not in paths:
             paths.insert(0, str(self.camera))
         names = [p.rsplit("/", 1)[-1] for p in paths]
-        for path, name in zip(paths, names):
-            self.camera_box.addItem(name if names.count(name) == 1 else path, path)
-            self.camera_box.setItemData(self.camera_box.count() - 1, path, QtCore.Qt.ToolTipRole)
-        self.camera_box.setCurrentIndex(self.camera_box.findData(str(self.camera or "")))
-        self.camera_box.currentIndexChanged.connect(lambda i: self.set_shot_camera(self.camera_box.itemData(i)))
-        bar.addWidget(self.camera_box)
+        self.cameras = [(p, n if names.count(n) == 1 else p) for p, n in zip(paths, names)]
         self.unlocked = False       # not the button's own state: that changes before unlock_camera runs
-        self.padlock = theme.Glyph("lock")
-        self.padlock.toggled.connect(self.unlock_camera)
-        bar.addWidget(self.padlock)
         self._camera_save = QtCore.QTimer(self)      # after the last turn of the wheel
         self._camera_save.setSingleShot(True)
         self._camera_save.timeout.connect(lambda: self.canvas._mode or self.save_camera())
-        self.view_box = theme.Combo()
-        self.view_box.addItems(VIEWS)
-        self.view_box.setToolTip("Comp: light groups with the panel's changes. Unadjusted: without them.\n"
-                                 "Beauty: the renderer's own image. Beauty - unadjusted should be black.")
-        self.view_box.currentIndexChanged.connect(self._set_view)
-        bar.addWidget(self.view_box)
-        bar.addWidget(theme.label("Wipe"))
-        self.wipe_box = theme.Combo()
-        self.wipe_box.addItems(("Off",) + VIEWS[:3])
-        self.wipe_box.currentIndexChanged.connect(self._set_wipe)
-        bar.addWidget(self.wipe_box)
-        self.wipe_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
-        self.wipe_slider.setRange(0, 1000)
-        self.wipe_slider.setValue(500)
-        self.wipe_slider.setMinimumWidth(50)
-        self.wipe_slider.setMaximumWidth(160)
-        self.wipe_slider.setFocusPolicy(QtCore.Qt.NoFocus)
-        self.wipe_slider.setEnabled(False)
-        self.wipe_slider.valueChanged.connect(self._touch)
-        bar.addWidget(self.wipe_slider, 1)
-        bar.addStretch(1)
-        bar.addWidget(theme.label("Exposure"))
-        self.exp_spin = theme.HotNumber()
-        self.exp_spin.setFixedWidth(44)
-        self.exp_spin.setToolTip("Display exposure: the view only")
-        self.exp_spin.valueChanged.connect(self._set_exposure)
-        bar.addWidget(self.exp_spin)
-        self.look_button = QtWidgets.QToolButton()
-        self.look_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
-        self.look_menu = QtWidgets.QMenu(self)
-        self.look_button.setMenu(self.look_menu)
-        bar.addWidget(self.look_button)
-        self.denoise_action = QtGui.QAction("Denoise", self) if hasattr(QtGui, "QAction") else \
-            QtWidgets.QAction("Denoise", self)
-        self.denoise_action.setCheckable(True)
-        self.denoise_action.setEnabled(not self.denoiser.problem)
-        self.denoise_action.setToolTip(
-            "Not available: " + self.denoiser.problem if self.denoiser.problem else
-            "Show the picture denoised (D). The difference views stay as rendered.\n"
-            "Fine detail can be smoothed away until more samples are in.")
-        self.denoise_action.toggled.connect(self.set_denoise)
-        denoise_button = QtWidgets.QToolButton()
-        denoise_button.setDefaultAction(self.denoise_action)
-        bar.addWidget(denoise_button)
-        self.save_action = type(self.denoise_action)("Save EXR", self)
-        self.save_action.setShortcut(QtGui.QKeySequence.Save)
-        self.save_action.setToolTip("Save the comp as a new version of a linear EXR (Ctrl+S)")
-        self.save_action.triggered.connect(lambda *_: self.save_comp())
-        self.develop_button = QtWidgets.QToolButton()
-        self.develop_button.setText("Develop")
-        self.develop_button.setShortcut(QtGui.QKeySequence("Ctrl+D"))
-        self.develop_button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
-        self.develop_button.clicked.connect(lambda *_: self.develop_still())
-        menu = QtWidgets.QMenu(self)
-        self.effects = {}
-        for name in develop.EFFECTS:
-            self.effects[name] = menu.addAction(name.capitalize())
-            self.effects[name].setCheckable(True)
-            self.effects[name].setChecked(True)
-        self.effects["sharpness"].setToolTip("The film's own blur. It shows from about 2000 pixels wide on 35 mm film;\n"
-                                             "below that a pixel is coarser than the film.")
-        menu.setToolTipsVisible(True)
-        self.develop_button.setMenu(menu)
-        save_button = QtWidgets.QToolButton()
-        save_button.setDefaultAction(self.save_action)
-        for w in (self.camera_box, self.view_box, self.wipe_box, self.look_button, denoise_button, save_button,
-                  self.develop_button):
-            w.setFocusPolicy(QtCore.Qt.NoFocus)    # the keys stay the window's
-        self.camera_box.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToContents)
-        self.camera_box.setMaximumWidth(180)
-        col = QtWidgets.QVBoxLayout()
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(0)
-        col.addWidget(self.canvas, 1)
-        col.addWidget(strip)
-        col.addWidget(self._build_frames())
-        middle = QtWidgets.QWidget()
-        both = QtWidgets.QVBoxLayout(middle)
-        both.setContentsMargins(0, 0, 0, 0)
-        both.setSpacing(0)
-        both.addWidget(theme.header("Comp " + os.path.basename(self.shot), save_button, self.develop_button))
-        both.addWidget(theme.body(col), 1)
-        self.setCentralWidget(middle)
-        self._fill_looks()
-
-    def _build_frames(self):
-        """The strip with the shot's frames (4.10)."""
-        strip = QtWidgets.QWidget()
-        strip.setFixedHeight(36)
-        row = QtWidgets.QHBoxLayout(strip)
-        row.setContentsMargins(8, 0, 8, 6)
-        row.setSpacing(4)
         now = float(self.frame) if self.frame is not None else 0.0
         self.first, self.last = (self.stage.GetStartTimeCode(), self.stage.GetEndTimeCode()) \
             if self.stage.HasAuthoredTimeCodeRange() else (now, now)
-        self.frame_spin = theme.HotNumber(-1e6, 1e6, 0.2, 0)
-        self.frame_spin.setFixedWidth(52)
-        self.frame_spin.setToolTip("The frame: drag it, or click to type. A frame outside the shot's range can be typed too.")
-        self.frame_spin.setValue(now)
+        self.span = theme.Span(self.first, self.last, now)
+        self.layers = layers.LayerList(self)
+        self._build_properties()
+        self._build_actions()
+
+        self.left = QtWidgets.QWidget()
+        self.left.setFixedWidth(theme.SIZE["panel-left"])
+        self.left_box = QtWidgets.QVBoxLayout(self.left)
+        self.left_box.setContentsMargins(0, 0, 0, 0)
+        middle = QtWidgets.QVBoxLayout()
+        middle.setContentsMargins(0, 0, 0, 0)
+        middle.setSpacing(0)
+        middle.addWidget(self.canvas, 1)
+        middle.addWidget(self._build_strip())
+        upper = QtWidgets.QWidget()
+        row = QtWidgets.QHBoxLayout(upper)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self.left)
+        row.addLayout(middle, 1)
+        row.addWidget(self.props)
+        self.split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self.split.setHandleWidth(5)
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(upper)
+        self.split.addWidget(self._build_timeline())
+        self.split.setStretchFactor(0, 1)
+        self.split.setStretchFactor(1, 0)
+        whole = QtWidgets.QWidget()
+        whole.setObjectName("chrome")
+        col = QtWidgets.QVBoxLayout(whole)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        col.addWidget(self._build_topbar())
+        col.addWidget(self.split, 1)
+        self.setCentralWidget(whole)
+        self._fill_looks()
+
+    def _build_actions(self):
+        def action(text, go, key=None, checkable=False):
+            a = (QtGui if hasattr(QtGui, "QAction") else QtWidgets).QAction(text, self)
+            if key:
+                a.setShortcut(QtGui.QKeySequence(key))
+            a.setCheckable(checkable)
+            (a.toggled if checkable else a.triggered).connect(go)
+            self.addAction(a)      # its key works with the menu closed
+            return a
+        self.denoise_action = action("Denoise\tD", self.set_denoise, checkable=True)
+        self.denoise_action.setEnabled(not self.denoiser.problem)
+        self.save_action = action("Save EXR", lambda *_: self.save_comp(), QtGui.QKeySequence.Save)
+        self.develop_action = action("Develop still", lambda *_: self.develop_still(), "Ctrl+D")
+        self.undo_action = action("Undo light or camera change", lambda *_: self.undo(), QtGui.QKeySequence.Undo)
+        self.redo_action = action("Redo light or camera change", lambda *_: self.undo(redo=True), QtGui.QKeySequence.Redo)
+        self._undo_changed()
+
+    def _build_topbar(self):
+        bar = QtWidgets.QWidget()
+        bar.setFixedHeight(theme.SIZE["topbar"])
+        grid = QtWidgets.QGridLayout(bar)
+        grid.setContentsMargins(16, 0, 16, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(2, 1)
+        name = theme.label(os.path.splitext(os.path.basename(self.shot))[0], "title")
+        name.setToolTip(os.path.abspath(self.shot))
+        self.app_button = theme.MenuButton("Punk-Manager", "text-muted")
+        theme.describe(self.app_button, "Menu", "Everything the app can do, with its keys.")
+        box = QtWidgets.QHBoxLayout()
+        box.setSpacing(8)
+        box.addWidget(name)
+        box.addWidget(self.app_button)
+        box.addStretch(1)
+        grid.addLayout(box, 0, 0)
+        switches = QtWidgets.QFrame()
+        switches.setObjectName("switches")
+        box = QtWidgets.QHBoxLayout(switches)
+        box.setContentsMargins(2, 2, 2, 2)
+        box.setSpacing(2)
+        self.workspaces = {}
+        for text, tip in (("Light", "The layer list, the picture and the properties."),
+                          ("Animate", "Opens the timeline. The layer list becomes its name column.")):
+            b = self.workspaces[text] = theme.button(text, "switch", lambda text=text: self.set_workspace(text))
+            b.setCheckable(True)
+            theme.describe(b, text, tip)
+            box.addWidget(b)
+        grid.addWidget(switches, 0, 1)
+        box = QtWidgets.QHBoxLayout()
+        box.setSpacing(10)
+        box.addStretch(1)
+        self.toggles = {}
+        for side, text, tip in (("left", "Layer list", "Shows or hides the list. With the timeline open the list is in there."),
+                                ("bottom", "Timeline", "Shows or hides the timeline."),
+                                ("right", "Properties", "Shows or hides the properties.")):
+            b = self.toggles[side] = theme.IconButton("ui/panel-" + side, size=(32, 30), plate=True)
+            b.clicked.connect(lambda on, side=side: self.show_panel(side, on))
+            theme.describe(b, text, tip)
+            box.addWidget(b)
+        box.addSpacing(10)
+        save = theme.button("Save EXR", "primary", self.save_action.trigger)
+        theme.describe(save, "Save EXR", "Saves the comp as a new version of a linear EXR.", "Ctrl S")
+        box.addWidget(save)
+        grid.addLayout(box, 0, 2)
+        return bar
+
+    def _build_strip(self):
+        """Under the picture: which image, the frame, the view's exposure and colours."""
+        strip = QtWidgets.QWidget()
+        strip.setFixedHeight(46)
+        bar = self.strip_box = QtWidgets.QHBoxLayout(strip)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(8)
+        self.view_box = theme.Combo()
+        self.view_box.addItems(VIEWS)
+        self.view_box.setFixedWidth(164)
+        theme.describe(self.view_box, "Image", "Comp: the lights with your changes. Unadjusted: without them. Beauty: the "
+                       "renderer's own image. Beauty - unadjusted should be black.", "1 to 5")
+        self.view_box.currentIndexChanged.connect(self._set_view)
+        bar.addWidget(self.view_box)
+        self.wipe_at = 0.5
+        self.wipe_button = theme.IconButton("ui/tool-wipe", size=(32, 30), plate=True)
+        self.wipe_button.clicked.connect(lambda *_: self._wipe_menu())
+        theme.describe(self.wipe_button, "Wipe", "Compares with another image. Drag the line in the picture.")
+        bar.addWidget(self.wipe_button)
+        bar.addSpacing(8)
+        self.frame_spin = theme.Number(-1e6, 1e6, 0.2, 0)
+        self.frame_spin.setFont(theme.font(weight=600))
+        self.frame_spin.setValue(self.span.frame)
+        theme.describe(self.frame_spin, "Frame", "Drag it, or click to type. A frame outside the shot can be typed too. "
+                       "%g frames per second." % self.stage.GetTimeCodesPerSecond(), "\u2190 \u2192")
         self.frame_spin.valueChanged.connect(self.set_frame)
         self.frame_spin.dragging.connect(self._drag_all)
-        self.ruler = theme.FrameRuler(self.first, self.last, now)
+        bar.addWidget(self.frame_spin)
+        self.frame_slider = theme.FrameSlider(self.first, self.last, self.span.frame)
+        theme.describe(self.frame_slider, "Frames", "Drag to go through the shot.", "\u2190 \u2192")
+        self.frame_slider.valueChanged.connect(self.set_frame)
+        self.frame_slider.dragging.connect(self._drag_all)
+        bar.addWidget(self.frame_slider, 1)
+        self.strip_gap = QtWidgets.QWidget()
+        bar.addWidget(self.strip_gap, 1)
+        bar.addSpacing(8)
+        bar.addWidget(theme.Picture("parameters/view-exposure"))
+        self.exp_spin = theme.Number(signed=True)
+        self.exp_spin.valueChanged.connect(self._set_exposure)
+        bar.addWidget(self.exp_spin)
+        self.look_button = theme.MenuButton("", "text-muted")
+        self.look_menu = QtWidgets.QMenu(self)
+        self.look_button.setMenu(self.look_menu)
+        bar.addWidget(self.look_button)
+        return strip
+
+    def _build_timeline(self):
+        self.timeline = QtWidgets.QWidget()
+        col = self.timeline_box = QtWidgets.QVBoxLayout(self.timeline)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        names = QtWidgets.QWidget()
+        names.setFixedWidth(theme.SIZE["timeline-names"])
+        row = QtWidgets.QHBoxLayout(names)
+        row.setContentsMargins(14, 0, 12, 0)
+        row.setSpacing(8)
+        self.filter = theme.field("Filter layers", self._filter)
+        theme.describe(self.filter, "Filter layers", "Shows only the layers with this in their name.")
+        row.addWidget(self.filter, 1)
+        info = theme.button("Info")
+        info.setCheckable(True)
+        info.setChecked(True)
+        info.toggled.connect(self._info)
+        theme.describe(info, "Info", "Shows or hides the descriptions beside the names.")
+        row.addWidget(info)
+        self.ruler = theme.FrameRuler(self.span)
         self.ruler.picked.connect(self.set_frame)
         self.ruler.dragging.connect(self._drag_all)
+        head = QtWidgets.QHBoxLayout()
+        head.setContentsMargins(0, 0, theme.SCROLL_W, 0)     # over the bars, not the scroll bar
+        head.setSpacing(0)
+        head.addWidget(names)
+        head.addWidget(self.ruler, 1)
+        col.addLayout(head)
+        col.addWidget(theme.line())
+        self.timeline.setMinimumHeight(150)
+        return self.timeline
 
-        def button(text, tip, go):
-            b = QtWidgets.QToolButton()
-            b.setObjectName("link")
-            b.setText(text)
-            b.setToolTip(tip)
-            b.setFocusPolicy(QtCore.Qt.NoFocus)
-            b.clicked.connect(lambda *_: go())
-            row.addWidget(b)
-        button("\u25c0", "One frame back (Left)", lambda: self.step_frame(-1))
-        row.addWidget(self.frame_spin)
-        button("\u25b6", "One frame on (Right)", lambda: self.step_frame(1))
-        row.addWidget(self.ruler, 1)
-        row.addWidget(theme.label("%g fps" % self.stage.GetTimeCodesPerSecond()))
-        return strip
+    def _build_properties(self):
+        self.props = properties.Properties()
+        self.props.setFixedWidth(theme.SIZE["panel-right"])
+        self.props.light.edit.connect(self.edit_light)
+        self.props.light.editing.connect(self._edit_steps)
+        self.props.light.dragging.connect(self._drag_all)
+        self.props.light.key.connect(self.toggle_key)
+        self.props.comp.to_light.clicked.connect(lambda *_: self.to_light(self.props.comp.row.key))
+        self.props.comp.split.clicked.connect(lambda on: self.split_group(self.props.comp.row.key, on))
+        camera = self.props.camera
+        camera.edit.connect(self.edit_camera)
+        camera.dragging.connect(self._edit_steps)
+        camera.dragging.connect(self._drag_all)
+        camera.key.connect(lambda name: self.toggle_key(str(self.camera), name))
+        camera.move.tick.toggled.connect(lambda on: self.unlock_camera(on))
+        camera.hold.tick.toggled.connect(lambda on: self.lock_view(on))
+        self.facts = {name: f.value for name, f in self.props.render.facts.items()}
+        self.props.render.restart.clicked.connect(lambda *_: self.sync_sessions(restart=True))
+        self.effects = {name: p.tick for name, p in self.props.film.effects.items()}
+        self.develop_button = self.props.film.develop
+        self.develop_button.clicked.connect(lambda *_: self.develop_still())
+
+    # -- panels ----------------------------------------------------------------
+    def set_workspace(self, name):
+        """Light: the list beside the picture. Animate: the timeline."""
+        animate = name == "Animate"
+        self.left.setVisible(not animate)
+        self.props.show()
+        self.show_panel("bottom", animate)
+
+    def show_panel(self, side, on):
+        if side == "left":
+            self.left.setVisible(on)
+        elif side == "right":
+            self.props.setVisible(on)
+        else:
+            (self.timeline_box if on else self.left_box).addWidget(self.layers)     # there is one list
+            first = on and self.timeline.isHidden()
+            self.timeline.setVisible(on)
+            self.left.setVisible(not on)
+            self.frame_slider.setVisible(not on)
+            self.strip_gap.setVisible(on)
+            self.strip_box.setContentsMargins(10 if on else 0, 0, 0, 0)     # no panel at its left
+            self.layers.set_timeline(on)
+            if first:
+                self.split.setSizes([max(300, self.height() - 48 - 380), 380])
+            self._fill_layers()
+            for text, b in self.workspaces.items():
+                b.setChecked(on == (text == "Animate"))
+            workspace = "Animate" if on else "Light"
+            if workspace != self.state.workspace:
+                self.state.workspace = workspace
+                self._save_timer.start(400)
+        self.toggles["left"].setChecked(not self.left.isHidden())
+        self.toggles["left"].setEnabled(self.timeline.isHidden())
+        self.toggles["bottom"].setChecked(not self.timeline.isHidden())
+        self.toggles["right"].setChecked(not self.props.isHidden())
+
+    def _filter(self, text):
+        self.layers.filter = text
+        self.layers.arrange()
+
+    def _info(self, on):
+        self.layers.info = on
+        self.layers.arrange()
+
+    def say(self, text, ms=5000):
+        """A message over the picture, for a while."""
+        self._said = (text, time.time() + ms / 1000.0)
 
     def _fill_looks(self):
         """The current display's views, the other displays with theirs, and film."""
@@ -850,22 +581,60 @@ class Window(QtWidgets.QMainWindow):
             for s in self.films.prints() if now.film and now.print else ():
                 add(prints, s.title, now.print is s, lambda s=s: self.set_film(now.film.name, s.name))
         self.look_button.setText(now.title)
-        self.look_button.setToolTip(
-            "How the picture's colours are shown. Saved EXRs stay linear.\n" +
-            ("The passes are rendered on this film. Changing only the print needs no render."
-             if now.film else "Config: %s" % (self.displays.path or "none")))
-        self.exp_spin.setToolTip(
-            "Exposure of the film, before its curves: it changes contrast and colour too" if now.film else
-            "Display exposure: the view only")
-        self.develop_button.setEnabled(bool(now.film))
-        self.develop_button.setToolTip(
-            "Save the comp and develop it with grain, halation and sharpness (Ctrl+D).\n"
-            "The still stays on screen until something changes, or Esc." if now.film else
-            "Pick a film under Colour first")
-        for row in self.rows.values():
-            row.set_film(bool(now.film))
-        if self.rows:
-            self.props.sync()
+        self.look_button.updateGeometry()
+        theme.describe(self.look_button, "Colour view", "How the picture's colours are shown. Saved EXRs stay linear. " + (
+            "The passes are rendered on this film; changing only the print needs no render." if now.film else
+            "Config: %s" % (self.displays.path or "none")))
+        theme.describe(self.exp_spin, "View exposure", (
+            "Exposure of the film, before its curves: it changes contrast and colour too." if now.film else
+            "Brightness of the view only, in stops. Saved EXRs stay as they are."), "+ \u2212")
+        for w in (self.develop_button, self.develop_action):
+            w.setEnabled(bool(now.film))
+        theme.describe(self.develop_button, "Develop still", (
+            "Saves the comp and develops it with these effects. The still stays until something changes, or Esc."
+            if now.film else "Needs a film: tick the Film layer, or pick one under the picture."), "Ctrl D")
+        if now.film:
+            self._last_film = (now.film.name, now.print.name if now.print else None)
+        else:
+            self._last_screen = (now.display, now.view)
+        self.props.comp.set_film(bool(now.film))
+        self.props.comp.sync()
+        self._show_effects()
+
+    def _show_effects(self):
+        """The Film and Denoise layers, as things are."""
+        rows = self.layers.effect_rows
+        if not rows:
+            return
+        no_film, no_clean = self._no_film(), self.denoiser.problem
+        for row, on, problem, about, tip in (
+                (rows["film"], bool(self._making or self.look.film), no_film,
+                 self.look.title if self.look.film else "Grain, halation, sharpness",
+                 "Renders the passes on a film stock. Its effects are added when a still is developed."),
+                (rows["denoise"], self.denoising(), no_clean, "Cleans render noise",
+                 "Shows the picture denoised. Doesn't render again.")):
+            row.on.blockSignals(True)
+            row.on.setChecked(on)
+            row.on.blockSignals(False)
+            row.on.update()
+            row.on.setEnabled(not problem)
+            row.set_about("Not available" if problem else about, "Not available: %s" % problem if problem else tip)
+        self.props.sync()
+
+    def film_toggled(self, on):
+        """The Film layer's tick: the last film, or the last view without one."""
+        if on:
+            top, rest = self.films.menu() if not self._no_film() else ((), ())
+            first = next(iter(list(top) + list(rest)), None)
+            if self._last_film or first:
+                self.set_film(*(self._last_film or (first.name,)))
+                return
+        name, view = self._last_screen or (None, None)
+        if name not in self.displays.displays():
+            name = self.displays.displays()[0]
+        if view not in self.displays.views(name):
+            view = self.displays.views(name)[0]
+        self.set_look(name, view)
 
     def _no_film(self):
         """Why film can't be chosen, or None."""
@@ -899,7 +668,7 @@ class Window(QtWidgets.QMainWindow):
         try:
             look = self.displays.make(name, view)
         except RuntimeError as e:
-            self.statusBar().showMessage("Colour: %s" % e, 10000)
+            self.say("Colour: %s" % e, 10000)
         else:
             self._use_look(look, {"display": name, "view": view})
         # Not now: this can be the click on one of the menu's own actions.
@@ -913,7 +682,7 @@ class Window(QtWidgets.QMainWindow):
                 raise RuntimeError(self._no_film())
             film, print_ = self.films.find(name, print_)
         except RuntimeError as e:
-            self.statusBar().showMessage("Film: %s" % e, 10000)
+            self.say("Film: %s" % e, 10000)
         else:
             self._making = (film, print_, self._maker.submit(self.films.look, film, print_))
         QtCore.QTimer.singleShot(0, self._fill_looks)
@@ -924,7 +693,7 @@ class Window(QtWidgets.QMainWindow):
         try:
             look = future.result()
         except Exception as e:
-            self.statusBar().showMessage("Film: %s" % e, 10000)
+            self.say("Film: %s" % e, 10000)
             return
         self._use_look(look, {"film": film.name, "print": print_.name if print_ else None})
         self._fill_looks()
@@ -953,7 +722,7 @@ class Window(QtWidgets.QMainWindow):
             text, self._film_failed = self._film_failed, None
             print("Film: " + text, flush=True)
             self._use_look(self.displays.look, self._look_json(self.displays.look))
-            self.statusBar().showMessage("Film: back to %s: %s" % (self.look.title, text), 15000)
+            self.say("Film: back to %s: %s" % (self.look.title, text), 15000)
         elif all(r.next for r in live) and not self._late():
             for r in live:
                 r.held = None
@@ -971,223 +740,107 @@ class Window(QtWidgets.QMainWindow):
             return {"film": look.film.name, "print": look.print.name if look.print else None}
         return {"display": look.display, "view": look.view}
 
-    def _build_docks(self):
-        """Shot at the left, layers along the bottom, render and properties at the right."""
-        Qt = QtCore.Qt
-        self.setCorner(Qt.BottomLeftCorner, Qt.BottomDockWidgetArea)
-        self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
-
-        def column(*widgets):
-            col = QtWidgets.QVBoxLayout()
-            col.setContentsMargins(0, 0, 0, 6)
-            col.setSpacing(0)
-            for w in widgets:
-                col.addWidget(w)
-            return col
-
-        self.tree = QtWidgets.QTreeWidget()
-        self.tree.setHeaderHidden(True)
-        self.tree.setAlternatingRowColors(True)
-        self.tree.setIndentation(14)
-        self.tree.setFocusPolicy(Qt.NoFocus)
-        self.tree.setToolTip("Click a pass or light to select its layer, double-click a camera to look through it,\n"
-                             "right-click it to hold the view there")
-        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.tree.customContextMenuRequested.connect(self._tree_menu)
-        self.tree.itemClicked.connect(self._tree_clicked)
-        self.tree.itemDoubleClicked.connect(self._tree_double_clicked)
-        self.shot_dock = theme.dock(self, "Shot", "shot", column(self.tree), Qt.LeftDockWidgetArea)
-
-        head = QtWidgets.QWidget()
-        head.setFixedHeight(24)
-        row = QtWidgets.QHBoxLayout(head)
-        row.setContentsMargins(8, 0, 8, 0)
-        row.setSpacing(4)
-        for text, width in (("On", 20), ("Solo", 38), ("", 20), ("Layer", NAME_WIDTH), ("Stops", SPIN_WIDTH),
-                            ("Tint", TINT_WIDTH), ("", TO_LIGHT_WIDTH)):
-            w = theme.label(text, "column")
-            w.setFixedWidth(width)
-            row.addWidget(w)
-        ruler = theme.StopsRuler()
-        ruler.setFixedHeight(24)
-        row.addWidget(ruler, 1)
-        self.layer_box = QtWidgets.QWidget()
-        self.layer_box.setObjectName("rows")
-        self.layer_rows = QtWidgets.QVBoxLayout(self.layer_box)
-        self.layer_rows.setContentsMargins(0, 0, 0, 0)
-        self.layer_rows.setSpacing(0)
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)    # the ruler stays over the bars
-        scroll.setWidget(self.layer_box)
-        row.setContentsMargins(8, 0, 8 + 10, 0)
-        reset = QtWidgets.QToolButton()
-        reset.setObjectName("link")
-        reset.setText("Reset all")
-        reset.setFocusPolicy(Qt.NoFocus)
-        reset.setToolTip("Take every comp change off the lights: the comp is the render again")
-        reset.clicked.connect(lambda *_: self.reset_layers())
-        self.layer_dock = theme.dock(self, "Layers", "layers", column(head, theme.line(), scroll),
-                                     Qt.BottomDockWidgetArea, reset)
-
-        info = QtWidgets.QWidget()
-        grid = QtWidgets.QGridLayout(info)
-        grid.setContentsMargins(12, 8, 12, 4)
-        grid.setColumnStretch(1, 1)
-        self.facts = {}
-        for i, name in enumerate(("Status", "Size", "Frame", "Edit to image", "Comp", "Denoise")):
-            self.facts[name] = theme.label("\u2013", "value")
-            grid.addWidget(theme.label(name), i, 0)
-            grid.addWidget(self.facts[name], i, 1)
-        grid.setRowStretch(9, 1)
-        restart = QtWidgets.QToolButton()
-        restart.setObjectName("link")
-        restart.setText("Restart")
-        restart.setFocusPolicy(Qt.NoFocus)
-        restart.setToolTip("Start new render servers (F5)")
-        restart.clicked.connect(lambda *_: self.sync_sessions(restart=True))
-        self.render_dock = theme.dock(self, "Render", "render", column(info), Qt.RightDockWidgetArea, restart)
-
-        self.props = Properties()
-        self.props.light.edit.connect(self.edit_light)
-        self.props.light.editing.connect(self._edit_steps)
-        self.props.light.dragging.connect(self._drag_all)
-        self.props.camera.edit.connect(self.edit_camera)
-        self.props.camera.dragging.connect(self._edit_steps)
-        self.props.camera.dragging.connect(self._drag_all)
-        self.props.camera.refresh(self)
-        view = QtWidgets.QScrollArea()
-        view.setObjectName("plain")
-        view.viewport().setObjectName("plain")
-        view.setWidgetResizable(True)
-        view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        view.setWidget(self.props)
-        for w in (scroll, view):
-            w.setFocusPolicy(Qt.NoFocus)      # the arrow keys are for the frames
-        view.setMinimumWidth(255)
-        self.props_dock = theme.dock(self, "Properties", "properties", column(view), Qt.RightDockWidgetArea)
-        self.splitDockWidget(self.render_dock, self.props_dock, Qt.Vertical)
-
     def _build_menus(self):
         # Single keys are keyPressEvent's: as shortcuts they would also fire while a number is typed.
-        def add(menu, text, go):
+        menu = QtWidgets.QMenu(self)
+
+        def add(text, go):
             menu.addAction(text).triggered.connect(lambda *_: go())
-        bar = self.menuBar()
-        m = bar.addMenu("File")
-        m.addAction(self.save_action)
-        add(m, "Develop still", self.develop_button.click)
-        m.addSeparator()
-        add(m, "Quit", self.close)
-        m = bar.addMenu("Edit")
-        self.undo_action = m.addAction("Undo light or camera change")
-        self.undo_action.setShortcut(QtGui.QKeySequence.Undo)
-        self.undo_action.triggered.connect(lambda *_: self.undo())
-        self.redo_action = m.addAction("Redo light or camera change")
-        self.redo_action.setShortcut(QtGui.QKeySequence.Redo)
-        self.redo_action.triggered.connect(lambda *_: self.undo(redo=True))
-        self._undo_changed()
-        m = bar.addMenu("View")
+        menu.addAction(self.save_action)
+        menu.addAction(self.develop_action)
+        menu.addSeparator()
+        menu.addAction(self.undo_action)
+        menu.addAction(self.redo_action)
+        menu.addSeparator()
         for i, name in enumerate(VIEWS):
-            add(m, "%s\t%d" % (name, i + 1), lambda i=i: self.view_box.setCurrentIndex(i))
-        m.addSeparator()
-        m.addAction(self.denoise_action)
-        add(m, "Back to the camera\tR", self.reset_camera)
-        m = bar.addMenu("Layers")
-        add(m, "Reset all lights", self.reset_layers)
-        m = bar.addMenu("Render")
-        add(m, "Restart servers\tF5", lambda: self.sync_sessions(restart=True))
-        m = bar.addMenu("Window")
-        for d in (self.shot_dock, self.layer_dock, self.render_dock, self.props_dock):
-            m.addAction(d.toggleViewAction())
+            add("%s\t%d" % (name, i + 1), lambda i=i: self.view_box.setCurrentIndex(i))
+        menu.addAction(self.denoise_action)
+        add("Back to the camera\tR", self.reset_camera)
+        menu.addSeparator()
+        add("Solo the selected layer\tS", self.toggle_solo)
+        add("Reset all lights in the comp", self.reset_layers)
+        add("Restart the render servers\tF5", lambda: self.sync_sessions(restart=True))
+        menu.addSeparator()
+        add("Quit", self.close)
+        self.app_button.setMenu(menu)
 
     def _fill_layers(self):
-        """The rows: passes, front first, then light groups with their parts. And the Shot tree."""
-        while self.layer_rows.count():
-            w = self.layer_rows.takeAt(0).widget()
-            if w:
-                w.hide()   # it is deleted later, which can be after the next paint
-                w.deleteLater()
-        self.rows, self.pass_rows = {}, {}
+        """Make the layer list again."""
+        self.layers.fill()
+        self.rows_made()
 
-        def add(row):
-            row.changed.connect(self._layers_changed)
-            row.picked.connect(self.select)
-            self.layer_rows.addWidget(row)
-            return row
-        n = 0
-        for r in self.runs:
-            self.pass_rows[r.name] = add(PassRow(r, self.state.passes.setdefault(r.name, {}), n))
-            self.pass_rows[r.name].live.connect(self._pass_toggled)
-            n += 1
-        for i, (name, l) in enumerate(self.state.layers.items()):
-            color = theme.LIGHT_LABELS[i % len(theme.LIGHT_LABELS)]
-            row = self.rows[name] = add(LayerRow(l, name, n, color))
-            row.apply.connect(self.to_light)
-            row.split.connect(self.split_group)
-            n += 1
-            for pname, p in (l.parts.items() if l.split else ()):
-                self.rows[name, pname] = add(LayerRow(p, (name, pname), n, color))
-                n += 1
-        for row in self.rows.values():
-            row.set_film(bool(self.look.film))
-        self.layer_rows.addStretch(1)
-        self._fill_tree()
-        self.select(self.selected)
-
-    def _fill_tree(self):
-        self.tree.clear()
-
-        def add(parent, text, key, tip=""):
-            it = QtWidgets.QTreeWidgetItem(parent, [text])
-            it.setData(0, QtCore.Qt.UserRole, key)
-            it.setToolTip(0, tip)
-            return it
-        top = add(self.tree, "Passes", None)
-        for r in self.runs:
-            add(top, r.name, ("pass", r.name), ", ".join(r.pdef["prims"]) or "everything on the stage")
-        top = add(self.tree, "Cameras", None)
-        self.camera_items = {}
-        for i in range(self.camera_box.count()):
-            path = self.camera_box.itemData(i)
-            self.camera_items[path] = add(top, self.camera_box.itemText(i), ("camera", path), path)
-        top = add(self.tree, "Lights", None)
-        for name, l in self.state.layers.items():
-            group = add(top, name, ("light", name), "\n".join(l.lights) or "Light that belongs to no group")
-            for path in l.lights if len(l.lights) > 1 else ():
-                add(group, path.rsplit("/", 1)[-1], ("light", name), path)
-        for i in range(self.tree.topLevelItemCount()):
-            self.tree.topLevelItem(i).setExpanded(True)
+    def rows_made(self):
+        """The list has new rows: put the app's state on them."""
         self._mark_camera()
+        self._show_effects()
+        self.select(self.selected)
 
     def _mark_camera(self):
         can = passes.camera_movable(self.stage, str(self.camera or ""))
-        self.padlock.setEnabled(can)
-        self.padlock.setToolTip("Open: moving the view moves the shot's camera, saved in the lighting layer (Ctrl+Z).\n"
-                                "Closed: the camera is safe, only the view moves." if can else
-                                "This camera is animated in several steps: it can't be moved here")
-        for path, it in self.camera_items.items():
+        for path, row in self.camera_rows.items():
             here = path == str(self.camera)
-            it.setForeground(0, QtGui.QColor(theme.HOT if here else theme.TEXT))
-            it.setText(0, self.camera_box.itemText(self.camera_box.findData(path)) +
-                       (" (held)" if here and self.state.lock_view else ""))
+            row.lock.blockSignals(True)
+            row.lock.setChecked(here and self.unlocked)
+            row.lock.blockSignals(False)
+            row.lock.update()
+            row.lock.setVisible(here)
+            row.lock.setEnabled(can)
+            theme.describe(row.lock, "Padlock", (
+                "Open: moving the view moves the shot's camera, saved in the lighting layer. Closed: only the view moves."
+                if can else "This camera is animated in several steps: it can't be moved here."))
+            focal = passes.camera_values(self.stage, path, self.frame)["focal"]
+            about = "%.0f mm" % focal if focal else "Camera"
+            if here:
+                about += ", moves with the view" if self.unlocked else ", view held" if self.state.lock_view else \
+                    ", in view" if len(self.cameras) > 1 else ""
+            row.set_about(about, path + ("" if here else "\nDouble-click to look through it."))
+        if self.camera:
+            self.props.camera.refresh(self)
+        self.props.sync()
 
-    def _tree_clicked(self, item, *_):
-        kind, name = item.data(0, QtCore.Qt.UserRole) or (None, None)
-        if kind == "pass":
-            self.select(("pass", name))
-        elif kind == "light":
-            self.select(name)
+    def row_opened(self, key):
+        """A double-click on a layer."""
+        if self._row(key) is self.camera_rows.get(key[1] if isinstance(key, tuple) else None):
+            self.go_to_camera(key[1])
 
-    def _tree_double_clicked(self, item, *_):
-        kind, path = item.data(0, QtCore.Qt.UserRole) or (None, None)
-        if kind == "camera":
-            self.go_to_camera(path)
+    def popup_menu(self, key, pos):
+        menu = self.row_menu(key)
+        if menu:
+            menu.popup(pos)
 
-    def _tree_menu(self, pos):
-        item = self.tree.itemAt(pos)
-        kind, path = (item and item.data(0, QtCore.Qt.UserRole)) or (None, None)
-        if kind == "camera":
-            self.camera_menu(path).popup(self.tree.viewport().mapToGlobal(pos))
+    def row_menu(self, key):
+        """What a right-click on a layer offers, or None."""
+        row = self._row(key)
+        if isinstance(row, layers.CameraRow):
+            return self.camera_menu(key[1])
+        if not isinstance(row, (layers.LayerRow, layers.PassRow)):
+            return None
+        menu = QtWidgets.QMenu(self)
+        menu.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+
+        def add(text, go, on=None):
+            a = menu.addAction(text)
+            a.setCheckable(on is not None)
+            a.setChecked(bool(on))
+            a.triggered.connect(lambda *_: go())
+            return a
+        add("Solo\tS", lambda: self.toggle_solo(key), row.solo)
+        if isinstance(row, layers.LayerRow):
+            l = row.layer
+            if l.parts:
+                add("Split into parts", lambda: self.split_group(key, not l.split), l.split)
+            menu.addSeparator()
+            if l.lights:
+                add("To light", lambda: self.to_light(key)).setEnabled(
+                    l.stops != 0.0 or tuple(l.tint) != (1.0, 1.0, 1.0))
+            add("Reset", row.reset).setEnabled(l.adjusted())
+        return menu
+
+    def toggle_solo(self, key=None):
+        """Solo a light or a pass, or not any more. None: the selected one."""
+        row = self._row(self.selected if key is None else key)
+        if isinstance(row, (layers.LayerRow, layers.PassRow)):
+            row.set_solo(not row.solo)
 
     def camera_menu(self, path):
         """What a right-click on a camera offers."""
@@ -1211,28 +864,19 @@ class Window(QtWidgets.QMainWindow):
         # A part's key is (group, part), and a group can be called "pass": look there first.
         if key in self.rows:
             return self.rows[key]
-        return self.pass_rows.get(key[1]) if isinstance(key, tuple) and key[0] == "pass" else None
+        kind, name = key if isinstance(key, tuple) else (None, None)
+        return {"pass": self.pass_rows, "camera": self.camera_rows, "effect": self.layers.effect_rows}.get(kind, {}).get(name)
 
     def select(self, key):
         """Select a row, by its key; None, or a row that is gone: nothing."""
         row = self._row(key)
         self.selected = key if row else None
-        for other in list(self.rows.values()) + list(self.pass_rows.values()):
+        for other in self.layers.every():
             other.select(other is row)
-        if row is None:
-            self.props_dock.head.title.setText("Properties")
-            self.props.show_row(None)
-            return
-        name = row.name.text()
-        if isinstance(row, PassRow):
-            prims = next(r.pdef["prims"] for r in self.runs if r.name == name)
-            title, about = "Prims", "\n".join(prims) or "Everything on the stage"
-        elif row.layer.parts:
-            title, about = "Lights", "\n".join(row.layer.lights) or "Light that belongs to no group"
-        else:
-            title, about, name = "Part of", key[0], "%s, %s" % (key[0], name)
-        self.props_dock.head.title.setText("Properties: " + name)
-        self.props.show_row(row, title, about)
+        self.props.show_row(row)
+        if isinstance(row, layers.CameraRow):
+            self.props.camera.setVisible(key[1] == str(self.camera))      # the settings are of the one in view
+            self.props.camera.refresh(self)
 
     def _touch(self, *_):
         self.dirty = True
@@ -1242,9 +886,26 @@ class Window(QtWidgets.QMainWindow):
         self.dirty = True
 
     def _set_wipe(self, i):
+        """0: no wipe, else the image of VIEWS that is at the right of the line, from 1."""
         self.wipe_view = None if i == 0 else i - 1
-        self.wipe_slider.setEnabled(i != 0)
+        self.wipe_button.setChecked(i != 0)
         self.dirty = True
+
+    def _move_wipe(self, at):
+        self.wipe_at = at
+        self.dirty = True
+
+    def _wipe_menu(self):
+        on = self.wipe_view
+        self.wipe_button.setChecked(on is not None)
+        menu = QtWidgets.QMenu(self)
+        menu.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        for i, name in enumerate(("Off",) + VIEWS[:3]):
+            a = menu.addAction(name)
+            a.setCheckable(True)
+            a.setChecked(i == (0 if on is None else on + 1))
+            a.triggered.connect(lambda *_, i=i: self._set_wipe(i))
+        menu.popup(self.wipe_button.mapToGlobal(QtCore.QPoint(0, -menu.sizeHint().height())))
 
     def _set_exposure(self, v):
         self.exposure = float(v)
@@ -1296,9 +957,9 @@ class Window(QtWidgets.QMainWindow):
         stays as it is until the servers have the other images."""
         l = self.state.layers[group]
         if on and not l.split and self.image_room() < len(comp.PARTS) - 1:
-            self.statusBar().showMessage("No room to split %s: a server holds %d images. Join another light first." % (
+            self.say("No room to split %s: a server holds %d images. Join another light first." % (
                 group, passes.MAX_IMAGES), 8000)
-            self.rows[group].arrow.setChecked(False)
+            self.props.comp.sync()
             return
         l.split = on
         self.read_lights()
@@ -1325,7 +986,10 @@ class Window(QtWidgets.QMainWindow):
         self.frame_spin.blockSignals(True)
         self.frame_spin.setValue(frame)
         self.frame_spin.blockSignals(False)
-        self.ruler.set_frame(frame)
+        self.frame_spin._fit()
+        self.frame_slider.setValue(frame)
+        self.span.set_frame(frame)
+        self.layers.refresh_values()
         self.props.refresh(self)
 
     def step_frame(self, n):
@@ -1378,12 +1042,12 @@ class Window(QtWidgets.QMainWindow):
         """The comp as it is now, linear, with what is needed to make it again.
         A new version each time; returns the path, or None."""
         if self._frame_wanted or any(self._behind(r, r.msg) for r in self.live_runs()):
-            self.statusBar().showMessage("Not saved: frame %g isn't rendered in every pass yet" % self.frame, 8000)
+            self.say("Not saved: frame %g isn't rendered in every pass yet" % self.frame, 8000)
             return None
         self.save_layer()
         shown = [r for r in self.runs if r.images and self.state.pass_shown(r.name)]
         if not shown:
-            self.statusBar().showMessage("Nothing to save yet", 5000)
+            self.say("Nothing to save yet", 5000)
             return None
         if path is None:
             d = os.path.join(cfgmod.output_dir(self.cfg, self.shot), "live_comp")
@@ -1414,7 +1078,7 @@ class Window(QtWidgets.QMainWindow):
         try:
             comp.write_exr(path, rgb, alpha, meta, space)
         except (OSError, RuntimeError) as e:
-            self.statusBar().showMessage("Not saved: %s" % e, 10000)
+            self.say("Not saved: %s" % e, 10000)
             return None
         self.saved, problem = [path], ""
         try:
@@ -1426,7 +1090,7 @@ class Window(QtWidgets.QMainWindow):
         except (OSError, RuntimeError) as e:
             problem = ". Not the denoised one: %s" % e
         rough = [r.name for r in shown if not r.msg["converged"]]
-        self.statusBar().showMessage("Saved %s%s%s" % (
+        self.say("Saved %s%s%s" % (
             path + (" and .denoised.exr" if len(self.saved) > 1 else problem),
             " (%s still rendering)" % ", ".join(rough) if rough else "",
             ". These are film layers: other programs need the film look to show them" if look.film else ""), 10000)
@@ -1447,10 +1111,10 @@ class Window(QtWidgets.QMainWindow):
                 path, png = future.result()
                 picture = develop.read_png(png)
             except Exception as e:
-                self.statusBar().showMessage("Not developed: %s" % e, 15000)
+                self.say("Not developed: %s" % e, 15000)
                 return
             current = drawn == self._drawn and not self.dirty and not self._cleaning    # nothing changed meanwhile
-            self.statusBar().showMessage("Developed %s%s" % (path, "  (Esc: back to live)" if current else ""), 10000)
+            self.say("Developed %s%s" % (path, "  (Esc: back to live)" if current else ""), 10000)
             if current:
                 self.still = png
                 self.canvas.wipe = None
@@ -1538,7 +1202,7 @@ class Window(QtWidgets.QMainWindow):
                 self._layer_save.stop()    # what was on its way to the file is gone
                 self._forget()
             except Exception as e:   # a half-written file: the next change tries again
-                self.statusBar().showMessage("lighting layer: %s" % e, 5000)
+                self.say("lighting layer: %s" % e, 5000)
                 return
             self.lights_edited(save=False)
 
@@ -1556,11 +1220,23 @@ class Window(QtWidgets.QMainWindow):
         self.read_lights()
         if [(g, tuple(p)) for g, p in self.groups] != before:
             self._fill_layers()
-        self.props.refresh(self)
+        self._stage_shown()
         self._layer_dirty = False
         self.sync_sessions()
 
+    def _stage_shown(self):
+        """Show what the lights and cameras are on the stage now."""
+        self.layers.describe()
+        self.layers.refresh_keys()
+        self.props.refresh(self)
+        self.props.sync()
+
     # -- changing a light (4.9) ------------------------------------------------
+    def toggle_key(self, path, name):
+        """Set a key on this frame, or take it away (4.13)."""
+        if self.frame is not None:
+            self._edit_layer(lambda: passes.toggle_key(self.stage, path, name, self.frame))
+
     def edit_light(self, path, name, value):
         """Change a light's own setting."""
         self._edit_layer(lambda: passes.set_light_value(self.stage, path, name, value, self.frame))
@@ -1584,7 +1260,7 @@ class Window(QtWidgets.QMainWindow):
         try:
             change()
         except Exception as e:     # USD's own errors too: the panel shows the stage again
-            self.statusBar().showMessage("Not changed: %s" % e, 10000)
+            self.say("Not changed: %s" % e, 10000)
         self._layer_dirty = True
         if not self._layer_save.isActive():
             self._layer_save.start(400)
@@ -1619,7 +1295,7 @@ class Window(QtWidgets.QMainWindow):
         try:
             self.layer.Save()
         except Exception as e:
-            self.statusBar().showMessage("Lighting layer not saved: %s" % e, 15000)
+            self.say("Lighting layer not saved: %s" % e, 15000)
         self._stamp_seen = self._stamp()
 
     def _remember(self):
@@ -1684,7 +1360,7 @@ class Window(QtWidgets.QMainWindow):
         if self._layer_dirty:
             self._layer_dirty = False
             self.sync_sessions()
-            self.props.refresh(self)
+            self._stage_shown()
         self._send_frame()
         for r in self.runs:
             s = r.session
@@ -1698,7 +1374,7 @@ class Window(QtWidgets.QMainWindow):
                     if "askedMs" in ev:
                         self.last_ms = ev["askedMs"]
                 elif t == "status" and ev.get("state") == "error":
-                    self.statusBar().showMessage("%s: %s" % (r.name, ev.get("message", "")), 8000)
+                    self.say("%s: %s" % (r.name, ev.get("message", "")), 8000)
                 elif t == "session":
                     self._session_event(r, ev)
             if fresh:
@@ -1805,6 +1481,7 @@ class Window(QtWidgets.QMainWindow):
     def set_denoise(self, on):
         self.state.denoise = bool(on)
         self.denoise_action.setChecked(bool(on))
+        self._show_effects()
         self._clean_next = None
         self._save_timer.start(400)
         self.dirty = True
@@ -1852,8 +1529,8 @@ class Window(QtWidgets.QMainWindow):
             self.denoiser.problem = str(e)
             self._clean_next = None
             self.denoise_action.setEnabled(False)
-            self.denoise_action.setToolTip("Not available: %s" % e)
-            self.statusBar().showMessage("Denoise: %s" % e, 15000)
+            self._show_effects()
+            self.say("Denoise: %s" % e, 15000)
             self.dirty = True       # as rendered, then
             return
         # Not when it was switched off, or the look on screen is for another film by now.
@@ -1915,7 +1592,7 @@ class Window(QtWidgets.QMainWindow):
         if self.wipe_view is not None:
             other = view(self.wipe_view)
             if other is not None and other.shape == out.shape:
-                f = self.wipe_slider.value() / 1000.0
+                f = self.wipe_at
                 x = int(round(f * out.shape[1]))
                 out = out.copy()
                 out[:, x:] = other[:, x:]
@@ -1939,7 +1616,7 @@ class Window(QtWidgets.QMainWindow):
             s, text = r.session, "off"
             if s and s.state == "running" and r.msg:
                 done = r.msg["converged"]
-                text = "%d spp%s" % (r.msg["spp"], ", done" if done else "")
+                text = "%d spp%s" % (r.msg["spp"], "" if done else ", rendering")
                 states.append("Done" if done else "Rendering")
             elif s and s.state == "failed":
                 text = "servers keep ending (F5)"
@@ -1948,7 +1625,7 @@ class Window(QtWidgets.QMainWindow):
             elif s:
                 text = "starting" if s.state in ("starting", "ended") else s.state
                 states.append("Starting")
-            self._set_text(self.pass_rows[r.name].info, text)
+            self.pass_rows[r.name].set_info(text)
         flat = [r.name for r in self.runs if r.session and r.no_alpha]
         if flat:
             bits.append("%s covers the passes below: this Punk Ray can't hide the dome (needs patch 196)" % ", ".join(flat))
@@ -1965,8 +1642,14 @@ class Window(QtWidgets.QMainWindow):
                 ("Denoise", "off" if not self.denoising() else
                  "%.0f ms (%s)" % (self.denoise_ms, self.denoiser.on) if self.denoise_ms is not None else None)):
             self._set_text(self.facts[name], text or "\u2013")
-        text = "    ".join(bits)
-        self._set_text(self.status, text)
+        if self.selected and self.selected[0] == "pass" and self.selected not in self.rows:
+            self.props.about.setText(self.props.row.desc.text())
+        failed = "Failed" in states
+        self.facts["Status"].setStyleSheet("color: %s;" % theme.C["alert"] if failed else "")
+        text, until = self._said
+        if text and time.time() < until:
+            bits = [text]
+        self.canvas.notify("    ".join(bits), failed)
 
     @staticmethod
     def _set_text(w, text):
@@ -2023,10 +1706,7 @@ class Window(QtWidgets.QMainWindow):
             if self.state.lock_view:
                 self.lock_view(False)
         self.unlocked = bool(on)
-        self.padlock.blockSignals(True)
-        self.padlock.setChecked(bool(on))
-        self.padlock.blockSignals(False)
-        self.padlock.update()
+        self._mark_camera()
 
     def save_camera(self):
         """With the padlock open: write where the view is to the lighting layer, as the camera's place."""
@@ -2038,7 +1718,7 @@ class Window(QtWidgets.QMainWindow):
             passes.set_camera_matrix(self.stage, str(self.camera), Gf.Matrix4d(*[float(v) for v in self.matrix.reshape(16)]),
                                      self.frame)
         except Exception as e:
-            self.statusBar().showMessage("Camera not moved: %s" % e, 10000)
+            self.say("Camera not moved: %s" % e, 10000)
         self.home = self._camera_home()
         self.matrix = self.home.copy()
         self.sync_sessions()     # the layer first: the picture stays where it is
@@ -2059,9 +1739,9 @@ class Window(QtWidgets.QMainWindow):
         self.pivot_distance = None
         for s in self._sessions():
             s.set_camera(matrix=None, path=path)
-        self.camera_box.setCurrentIndex(self.camera_box.findData(path))
         self._mark_camera()
-        self.props.camera.refresh(self)
+        if self.selected is None or (self.selected[0] == "camera" and self.selected not in self.rows):
+            self.select(("camera", path))
         self.state.camera = path
         self._save_timer.start(400)
 
@@ -2079,7 +1759,7 @@ class Window(QtWidgets.QMainWindow):
         if self.matrix is None:
             return
         if self.state.lock_view:
-            self.statusBar().showMessage("The view is held at the camera: right-click the camera to let it go", 4000)
+            self.say("The view is held at the camera: right-click the camera to let it go", 4000)
             return
         if mode == "orbit":
             pivot = self._pivot()
@@ -2121,7 +1801,10 @@ class Window(QtWidgets.QMainWindow):
             self.step_frame(-n if k == QtCore.Qt.Key_Left else n)
         elif k in (QtCore.Qt.Key_Home, QtCore.Qt.Key_End):
             self.step_frame(-1e9 if k == QtCore.Qt.Key_Home else 1e9)
+        elif k == QtCore.Qt.Key_S:
+            self.toggle_solo()
         elif k == QtCore.Qt.Key_Escape:
+            self._said = ("", 0.0)
             self._develop_wanted = False
             self.dirty = True
         elif k == QtCore.Qt.Key_D and not self.denoiser.problem:

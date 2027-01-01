@@ -20,4 +20,4 @@ punk-manager = "punk_manager.cli:main"
 packages = ["punk_manager"]
 
 [tool.setuptools.package-data]
-punk_manager = ["plugInfo.json"]
+punk_manager = ["plugInfo.json", "design/tokens.json", "design/icons/*/*.svg"]

@@ -48,6 +48,7 @@ class Canvas(QtWidgets.QWidget):
 
     dragged = QtCore.Signal(str, float, float)  # "orbit" | "pan" | "dolly", dx, dy
     drag_changed = QtCore.Signal(bool)
+    back = "#181818"     # beside the picture
 
     def __init__(self):
         super().__init__()
@@ -65,7 +66,7 @@ class Canvas(QtWidgets.QWidget):
 
     def paintEvent(self, _event):
         p = QtGui.QPainter(self)
-        p.fillRect(self.rect(), QtGui.QColor(24, 24, 24))
+        p.fillRect(self.rect(), QtGui.QColor(self.back))
         if self.image is None:
             p.setPen(QtGui.QColor(160, 160, 160))
             p.drawText(self.rect(), QtCore.Qt.AlignCenter, "waiting for the first image")

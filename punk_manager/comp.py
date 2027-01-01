@@ -100,6 +100,7 @@ class State:
         self.denoise = False  # the comp window shows denoised pictures
         self.camera = ""      # the one picked in the comp window's menu
         self.lock_view = False    # the mouse doesn't move the view away from the camera
+        self.workspace = "Light"  # the set of panels shown
         self.look = {}        # the chosen {"film", "print"} or {"display", "view"}; empty: never chosen
 
     def set_groups(self, groups):
@@ -151,6 +152,8 @@ class State:
             out["lockView"] = True
         if self.camera:
             out["camera"] = self.camera
+        if self.workspace != "Light":
+            out["workspace"] = self.workspace
         if self.look:
             out["look"] = self.look
         return out
@@ -184,6 +187,7 @@ class State:
         self.denoise = bool(data.get("denoise"))
         self.camera = str(data.get("camera") or "")
         self.lock_view = bool(data.get("lockView"))
+        self.workspace = str(data.get("workspace") or "Light")
 
 
 def state_path(lighting_path):

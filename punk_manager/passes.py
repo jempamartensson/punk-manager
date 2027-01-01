@@ -316,7 +316,7 @@ def camera_values(stage, path, frame=None):
     fstop, focus = cam.GetFStopAttr().Get(t) or 0.0, cam.GetFocusDistanceAttr().Get(t) or 0.0
     lens = prim.GetAttribute("pbrt:lensFile")
     lens = bool(lens and lens.Get())
-    return {"fstop": fstop, "focus": focus, "lens": lens, "dof": lens or (fstop > 0 and focus > 0),
+    return {"fstop": fstop, "focus": focus, "focal": cam.GetFocalLengthAttr().Get(t), "lens": lens, "dof": lens or (fstop > 0 and focus > 0),
             "animated": {"focus"} if cam.GetFocusDistanceAttr().GetNumTimeSamples() else set()}
 
 
@@ -349,6 +349,64 @@ def set_depth_of_field(stage, path, on, frame=None, focus=None):
             _author(UsdGeom.Camera(stage.GetPrimAtPath(path)).CreateFStopAttr(), FSTOP_NEW, frame)
     if not now["focus"] and focus:
         set_focus_distance(stage, path, focus, frame)
+
+
+# --- keys, for the timeline and the diamonds in Properties (ARCHITECTURE.md 4.13) ---
+
+CAMERA_ATTRS = {"focus": "focusDistance", "fstop": "fStop", "focal": "focalLength"}
+
+
+def _keyed_attrs(prim):
+    """{setting: its attributes}, for everything of a light or a camera that can have keys."""
+    names = LIGHT_ATTRS if prim.HasAPI(UsdLux.LightAPI) else CAMERA_ATTRS
+    out = {name: [prim.GetAttribute(a)] for name, a in names.items() if prim.GetAttribute(a)}
+    xf = UsdGeom.Xformable(prim)
+    for op in xf.GetOrderedXformOps() if xf else ():
+        kind = op.GetOpType()
+        where = ("translate",) if kind == UsdGeom.XformOp.TypeTranslate else \
+            ("translate", "rotate") if kind == UsdGeom.XformOp.TypeTransform else \
+            () if kind == UsdGeom.XformOp.TypeScale else ("rotate",)
+        for name in where if not op.IsInverseOp() else ():
+            out.setdefault(name, []).append(op.GetAttr())
+    return out
+
+
+def key_times(stage, path):
+    """{setting: [frames with a key]} of the animated settings of a light or a camera."""
+    prim = stage.GetPrimAtPath(path)
+    out = {}
+    for name, attrs in _keyed_attrs(prim).items() if prim else ():
+        times = sorted({t for a in attrs for t in a.GetTimeSamples()})
+        if times:
+            out[name] = times
+    return out
+
+
+def toggle_key(stage, path, name, frame):
+    """A key at the frame with the value it has there, or the key that is there away.
+    Without its last key the setting keeps that value."""
+    prim = stage.GetPrimAtPath(path)
+    if name in ("translate", "rotate"):
+        if name in light_values(stage, path, frame)["fixed"]:
+            raise ValueError("%s has an animated transform of several steps" % path)
+        if not key_times(stage, path).get(name):      # an op that can hold it, on this layer
+            set_light_value(stage, path, name, light_values(stage, path, frame)[name], frame)
+        attr = _keyed_attrs(prim)[name][0]
+    else:
+        attr = _keyed_attrs(prim)[name][0]
+    value = attr.Get(Usd.TimeCode(frame))
+    if value is None:
+        raise ValueError("%s has no value to key" % attr.GetPath())
+    times = attr.GetTimeSamples()
+    _keep_keys(attr)
+    here = [t for t in times if abs(t - frame) < 1e-6]
+    if not here:
+        attr.Set(value, Usd.TimeCode(frame))
+    elif len(times) > 1:
+        attr.ClearAtTime(here[0])
+    else:
+        attr.GetStage().GetEditTarget().GetLayer().GetAttributeAtPath(attr.GetPath()).ClearInfo("timeSamples")
+        attr.Set(value)     # over any keys of the shot below
 
 
 # --- moving a camera with the view (ARCHITECTURE.md 4.12) ----------------------

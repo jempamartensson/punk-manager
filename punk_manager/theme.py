@@ -1,111 +1,258 @@
-"""The main window's look and the small widgets it is made of (ARCHITECTURE.md 4.8).
+"""The main window's look and the small widgets it is made of (ARCHITECTURE.md 4.13).
 
-The colours, sizes and layout follow EffectCraft's dark theme
-(https://github.com/storytold/effectcraft, crates/ui-egui/src/theme.rs and
-crates/color/src/lib.rs; MIT or Apache-2.0, see NOTICE).
+The look is Punk UI, the shared design of Jens's apps. Its colours, sizes and
+icons are in design/, a copy made by tools/sync_design.py: change them there.
 """
+import json
+import os
+import re
+
 try:
     from PySide6 import QtCore, QtGui, QtWidgets
 except ImportError:  # an older USD build's Qt
     from PySide2 import QtCore, QtGui, QtWidgets
 
-APP, HEADER, PANEL, WELL = "#121212", "#1f1f1f", "#232323", "#1b1b1b"
-ROW, ROW_ALT, ROW_SELECTED = "#232323", "#272727", "#3a3a3a"
-TEXT, TEXT_DIM, TEXT_FAINT, TEXT_ACTIVE = "#c8c8c8", "#9a9a9a", "#8c8c8c", "#e3e3e3"
-ACCENT, ACCENT_HOVER, HOT = "#2d8ceb", "#4aa0f5", "#3d8ff5"
-HOVER, PRESSED = "#303030", "#454545"
-FIELD, BORDER, SEPARATOR = "#171717", "#3a3a3a", "#343434"
-GREEN = "#3ca64c"
-UNLOCKED = "#e5484d"        # the padlock and the border while the view moves the camera
-MOVED = "#e8920d"           # the border while the view is not the camera's
-PASS_LABEL = "#a89677"      # sandstone, as EffectCraft's compositions
-LIGHT_LABELS = ("#677de0", "#b53838", "#4aa44c", "#e8920d", "#3da2a5", "#e4d84c", "#e5bcc9", "#a9a9ca",
-                "#e7c19e", "#f46dd6", "#b3c7b3", "#7f452a")
-ROW_H, GAP = 26, 4
+Qt = QtCore.Qt
+DESIGN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "design")
+with open(os.path.join(DESIGN, "tokens.json")) as _fh:
+    _tokens = json.load(_fh)
+C = {name: v[0] for name, v in _tokens["color"].items()}
+SIZE = {name: int(v[0][:-2]) for name, v in _tokens["size"].items()}
+FONT = {name[5:]: int(v[0][:-2]) for name, v in _tokens["font"].items() if name.startswith("size-")}
+TIME = {name: int(v[0][:-2]) for name, v in _tokens["time"].items()}
+FAMILIES = [_tokens["font"]["family"][0], "Helvetica", "Arial", "sans-serif"]
+UNLOCKED, MOVED = C["alert"], C["moved"]    # the border round the picture
+TRACK_PAD = 16      # beside the frames in the timeline
+SCROLL_W = 10
 
 STYLE = """
-QMainWindow, QDialog { background: %(APP)s; }
-QMainWindow::separator { background: %(APP)s; width: %(GAP)dpx; height: %(GAP)dpx; }
-QMainWindow::separator:hover { background: %(ACCENT)s; }
-QMenuBar { background: %(HEADER)s; color: %(TEXT)s; padding: 2px 4px; }
-QMenuBar::item { background: transparent; padding: 4px 8px; border-radius: 3px; }
-QMenuBar::item:selected { background: %(HOVER)s; }
-QMenu { background: %(HEADER)s; color: %(TEXT)s; border: 1px solid %(BORDER)s; padding: 4px; }
-QMenu::item { padding: 4px 24px 4px 24px; border-radius: 3px; }
-QMenu::item:selected { background: %(ACCENT)s; color: white; }
-QMenu::item:disabled { color: #666666; background: transparent; }
-QMenu::separator { height: 1px; background: %(SEPARATOR)s; margin: 4px 6px; }
-QStatusBar { background: %(APP)s; color: %(TEXT_DIM)s; }
-QStatusBar::item { border: none; }
-QStatusBar QLabel { color: %(TEXT_DIM)s; }
-QToolTip { background: %(HEADER)s; color: %(TEXT)s; border: 1px solid %(BORDER)s; }
-QFrame#panelHeader { background: %(PANEL)s; border-top-left-radius: 6px; border-top-right-radius: 6px; }
-QFrame#panelBody { background: %(PANEL)s; border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; }
-QLabel#panelTitle { color: %(TEXT_ACTIVE)s; }
-QLabel#section { color: %(TEXT_ACTIVE)s; font-weight: 600; }
-QLabel#dim, QLabel#column { color: %(TEXT_DIM)s; }
-QFrame#line { background: %(SEPARATOR)s; border: none; }
-QComboBox { background: %(FIELD)s; color: %(TEXT)s; border: 1px solid %(BORDER)s; border-radius: 3px;
-            padding: 2px 16px 2px 6px; }
-QComboBox:hover { border-color: #555555; }
-QComboBox::drop-down { border: none; width: 14px; }
-QComboBox QAbstractItemView { background: %(HEADER)s; color: %(TEXT)s; border: 1px solid %(BORDER)s;
-            selection-background-color: %(ACCENT)s; }
-QPushButton, QToolButton { background: %(WELL)s; color: %(TEXT)s; border: 1px solid %(BORDER)s;
-            border-radius: 3px; padding: 3px 8px; }
-QPushButton:hover, QToolButton:hover { background: %(HOVER)s; }
-QPushButton:pressed, QToolButton:pressed { background: %(PRESSED)s; }
-QToolButton:checked { background: %(ACCENT)s; color: white; border-color: %(ACCENT)s; }
-QPushButton:disabled, QToolButton:disabled { color: #666666; }
-QToolButton#link { background: transparent; border: none; color: %(HOT)s; padding: 0px 2px; }
-QToolButton#link:hover { color: %(ACCENT_HOVER)s; }
-QToolButton#link:disabled { color: #555555; }
-QToolButton::menu-indicator { image: none; }
-QToolButton::menu-button { border: none; width: 14px; }
-QScrollArea#plain, QWidget#plain { background: transparent; border: none; }
-QCheckBox { color: %(TEXT)s; spacing: 6px; }
-QTreeWidget { background: %(PANEL)s; alternate-background-color: %(ROW_ALT)s; color: %(TEXT)s; border: none; }
-QTreeWidget::item { height: 22px; }
-QTreeWidget::item:selected { background: %(ROW_SELECTED)s; color: %(TEXT_ACTIVE)s; }
-QScrollArea, QWidget#rows { background: %(WELL)s; border: none; }
+QMainWindow, QDialog, QWidget#chrome { background: @chrome; }
+QMenu { background: @tooltip; color: @text; border: 1px solid @control-line; padding: 4px; }
+QMenu::item { padding: 5px 24px 5px 24px; border-radius: 3px; }
+QMenu::item:selected { background: @selected; color: @text-strong; }
+QMenu::item:disabled { color: @handle-line; background: transparent; }
+QMenu::separator { height: 1px; background: @selected; margin: 4px 6px; }
+QToolTip { background: @tooltip; color: @text; border: 1px solid @control-line; }
+QLabel { color: @text; background: transparent; }
+QLabel#muted { color: @text-muted; }
+QLabel#small { color: @text-muted; font-size: 12px; }
+QLabel#name { font-weight: 500; }
+QLabel#section { font-weight: 600; }
+QLabel#title { font-size: 17px; font-weight: 700; font-style: italic; }
+QFrame#line { background: @line; border: none; }
+QFrame#tip { background: @tooltip; border: 1px solid @control-line; border-radius: 4px; }
+QLabel#tipText { font-size: 13px; }
+QLabel#notice { background: @tooltip; border: 1px solid @control-line; border-radius: 4px; padding: 6px 10px; font-size: 13px; }
+QPushButton { border-radius: 4px; }
+QPushButton#primary { height: 28px; padding: 0 13px; border: 1px solid @edge; color: @primary-text; font-weight: 500;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 @primary-light, stop:0.035 @primary-light,
+                                stop:0.04 @primary, stop:1 @primary); }
+QPushButton#secondary { height: 26px; padding: 0 10px; border: none; background: @selected; color: @text; font-size: 13px; }
+QPushButton#secondary:checked { color: @text-strong; }
+QPushButton#secondary:disabled { color: @handle-line; background: @row-nested; }
+QPushButton#switch { height: 28px; padding: 0 16px; border: none; background: transparent; color: @text-muted; font-weight: 500; }
+QPushButton#switch:checked { background: @selected; color: @text-strong; }
+QPushButton#primary:focus, QPushButton#secondary:focus, QPushButton#switch:focus { border: 2px solid @icon-line; }
+QFrame#switches { background: @field; border-radius: 5px; }
+QLineEdit#field { height: 26px; padding: 0 9px; border: 1px solid @edge; border-radius: 4px; background: @field;
+    color: @text; font-size: 13px; selection-background-color: @selected; }
+QLineEdit#field:focus { border: 2px solid @icon-line; padding: 0 8px; height: 24px; }
+QScrollArea, QWidget#plain { background: transparent; border: none; }
 QScrollBar:vertical { background: transparent; width: 10px; }
 QScrollBar:horizontal { background: transparent; height: 10px; }
-QScrollBar::handle { background: #555555; border-radius: 4px; margin: 1px; min-height: 24px; min-width: 24px; }
+QScrollBar::handle { background: @handle-line; border-radius: 3px; margin: 2px; min-height: 24px; min-width: 24px; }
 QScrollBar::add-line, QScrollBar::sub-line { width: 0px; height: 0px; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-QSlider::groove:horizontal { background: %(BORDER)s; height: 3px; border-radius: 1px; }
-QSlider::handle:horizontal { background: #d0d0d0; width: 10px; margin: -4px 0px; border-radius: 5px; }
-QSlider::handle:horizontal:disabled { background: #555555; }
-QDoubleSpinBox#hot { background: transparent; border: none; color: %(HOT)s; padding: 0px;
-            selection-background-color: %(ACCENT)s; selection-color: white; }
-QDoubleSpinBox#hot:hover { color: %(ACCENT_HOVER)s; }
-QDoubleSpinBox#hot:focus { background: %(FIELD)s; color: %(TEXT_ACTIVE)s; }
-""" % globals()
+QSplitter::handle { background: @chrome; border-top: 1px solid @edge; }
+QComboBox QAbstractItemView { background: @tooltip; color: @text; border: 1px solid @control-line;
+    selection-background-color: @selected; selection-color: @text-strong; outline: none; }
+QDoubleSpinBox#number { background: transparent; border: none; color: @text; padding: 0px;
+    selection-background-color: @selected; selection-color: @text-strong; }
+QDoubleSpinBox#number:focus { background: @field; }
+QDoubleSpinBox#number:disabled { color: @handle-line; }
+"""
+
+
+def _style():
+    return re.sub(r"@([a-z-]+[a-z])", lambda m: C[m.group(1)], STYLE)
+
+
+def color(name):
+    return QtGui.QColor(C[name])
+
+
+def font(size="body", weight=400, italic=False):
+    f = QtGui.QFont()
+    if hasattr(f, "setFamilies"):
+        f.setFamilies(FAMILIES)
+    else:
+        f.setFamily(FAMILIES[0])
+    f.setPixelSize(FONT[size])      # not points: sizes would change with the screen
+    f.setWeight(QtGui.QFont.Weight(weight) if weight in (400, 500, 600, 700) else QtGui.QFont.Normal)
+    f.setItalic(italic)
+    return f
 
 
 def apply(app):
     """Give the whole application this look."""
     app.setStyle("Fusion")
     p = QtGui.QPalette()
-    for role, c in ((QtGui.QPalette.Window, PANEL), (QtGui.QPalette.WindowText, TEXT), (QtGui.QPalette.Base, FIELD),
-                    (QtGui.QPalette.AlternateBase, ROW_ALT), (QtGui.QPalette.Text, TEXT),
-                    (QtGui.QPalette.Button, HEADER), (QtGui.QPalette.ButtonText, TEXT),
-                    (QtGui.QPalette.BrightText, "#ffffff"), (QtGui.QPalette.Highlight, ACCENT),
-                    (QtGui.QPalette.HighlightedText, "#ffffff"), (QtGui.QPalette.ToolTipBase, HEADER),
-                    (QtGui.QPalette.ToolTipText, TEXT), (QtGui.QPalette.Link, HOT),
-                    (QtGui.QPalette.PlaceholderText, TEXT_FAINT)):
-        p.setColor(role, QtGui.QColor(c))
+    for role, c in ((QtGui.QPalette.Window, "chrome"), (QtGui.QPalette.WindowText, "text"), (QtGui.QPalette.Base, "field"),
+                    (QtGui.QPalette.AlternateBase, "row-nested"), (QtGui.QPalette.Text, "text"),
+                    (QtGui.QPalette.Button, "selected"), (QtGui.QPalette.ButtonText, "text"),
+                    (QtGui.QPalette.BrightText, "text-strong"), (QtGui.QPalette.Highlight, "selected"),
+                    (QtGui.QPalette.HighlightedText, "text-strong"), (QtGui.QPalette.ToolTipBase, "tooltip"),
+                    (QtGui.QPalette.ToolTipText, "text"), (QtGui.QPalette.Link, "text"),
+                    (QtGui.QPalette.PlaceholderText, "text-hint")):
+        p.setColor(role, color(c))
     for role in (QtGui.QPalette.Text, QtGui.QPalette.ButtonText, QtGui.QPalette.WindowText):
-        p.setColor(QtGui.QPalette.Disabled, role, QtGui.QColor("#666666"))
+        p.setColor(QtGui.QPalette.Disabled, role, color("handle-line"))
     app.setPalette(p)
-    app.setStyleSheet(STYLE)
+    app.setFont(font())
+    app.setStyleSheet(_style())
 
+
+# --- icons --------------------------------------------------------------------
+
+_icons = {}
+
+
+def icon(name):
+    """(QIcon, width, height) of an icon of the design, such as "ui/lock"."""
+    if name not in _icons:
+        path = os.path.join(DESIGN, "icons", name + ".svg")
+        with open(path) as fh:
+            w, h = re.search(r'width="(\d+)" height="(\d+)"', fh.read(400)).groups()
+        _icons[name] = (QtGui.QIcon(path), int(w), int(h))
+    return _icons[name]
+
+
+def draw_icon(p, name, rect, opacity=1.0):
+    """The icon at its own size, in the middle of the rectangle."""
+    ic, w, h = icon(name)
+    p.setOpacity(opacity)
+    ic.paint(p, rect.x() + (rect.width() - w) // 2, rect.y() + (rect.height() - h) // 2, w, h)
+    p.setOpacity(1.0)
+
+
+def draw_focus(p, w):
+    if w.hasFocus():
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setPen(QtGui.QPen(color("icon-line"), 2))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QtCore.QRectF(w.rect()).adjusted(1, 1, -1, -1), 4, 4)
+
+
+# --- hover descriptions -------------------------------------------------------
+
+class _Tips(QtCore.QObject):
+    """Shows the description of what the pointer rests on, or Tab went to. It is
+    a child of the window, so that it never leaves it."""
+
+    def __init__(self):
+        super().__init__()
+        self.widget = self.box = None
+        self.timer = QtCore.QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.show)
+
+    def eventFilter(self, w, e):
+        t = e.type()
+        if t == QtCore.QEvent.Enter or (t == QtCore.QEvent.FocusIn and
+                                        e.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)):
+            self.widget = w
+            self.timer.start(TIME["tip-next"] if self.box else TIME["tip-delay"])
+        elif t in (QtCore.QEvent.Leave, QtCore.QEvent.MouseButtonPress, QtCore.QEvent.FocusOut, QtCore.QEvent.Hide) \
+                and w is self.widget:
+            self.widget = None
+            self.timer.stop()
+            # A moment later, so that the next description opens at once.
+            QtCore.QTimer.singleShot(TIME["tip-next"] // 2, lambda: self.widget is None and self.hide())
+            if t != QtCore.QEvent.Leave:
+                self.hide()
+        return False
+
+    def hide(self):
+        if self.box:
+            self.box.hide()
+            self.box.deleteLater()
+            self.box = None
+
+    def show(self):
+        w = self.widget
+        self.hide()
+        try:
+            if w is None or not w.isVisible():
+                return
+            title, text, key = w.described
+        except RuntimeError:      # the widget is gone
+            self.widget = None
+            return
+        win = w.window()
+        box = self.box = QtWidgets.QFrame(win)
+        box.setObjectName("tip")
+        box.setAttribute(Qt.WA_TransparentForMouseEvents)
+        box.destroyed.connect(lambda *_: self.box is box and setattr(self, "box", None))
+        col = QtWidgets.QVBoxLayout(box)
+        col.setContentsMargins(12, 9, 12, 10)
+        col.setSpacing(2)
+        head = QtWidgets.QHBoxLayout()
+        head.setSpacing(16)
+        head.addWidget(label(title, "section"), 1)
+        if key:
+            head.addWidget(label(key, "muted"))
+        col.addLayout(head)
+        if text:
+            body = label(text, "tipText")
+            body.setWordWrap(True)
+            body.setFixedWidth(min(254, max(box.fontMetrics().horizontalAdvance(s) for s in text.split("\n")) + 4))
+            col.addWidget(body)
+        shadow = QtWidgets.QGraphicsDropShadowEffect(box)
+        shadow.setBlurRadius(12)
+        shadow.setOffset(0, 4)
+        shadow.setColor(QtGui.QColor(0, 0, 0, 102))
+        box.setGraphicsEffect(shadow)
+        box.adjustSize()
+        # Beside the list it is in, so that it doesn't cover the next rows, else below.
+        at, panel = QtCore.QRect(w.mapTo(win, QtCore.QPoint(0, 0)), w.size()), w
+        while panel is not None and not hasattr(panel, "tips_beside"):
+            panel = panel.parentWidget()
+        if panel is not None:
+            edge = QtCore.QRect(panel.mapTo(win, QtCore.QPoint(0, 0)), panel.size())
+            x = edge.right() + 7 if panel.tips_beside == "right" else edge.left() - box.width() - 6
+            y = at.top()
+        else:
+            x, y = at.left(), at.bottom() + 7
+            if y + box.height() > win.height() - 6:
+                y = at.top() - box.height() - 6
+        box.move(max(6, min(x, win.width() - box.width() - 6)), max(6, min(y, win.height() - box.height() - 6)))
+        box.show()
+        box.raise_()
+
+
+_tips = None
+
+
+def describe(w, title, text="", key=""):
+    """Give a widget its hover description: name, what it does, its shortcut. Returns the widget."""
+    global _tips
+    if _tips is None:
+        _tips = _Tips()
+    if not hasattr(w, "described"):
+        w.installEventFilter(_tips)
+    w.described = (title, text, key)
+    w.setAccessibleName(title)
+    w.setAccessibleDescription(text)
+    return w
+
+
+# --- small widgets --------------------------------------------------------------
 
 def _pos(e):
     return e.position() if hasattr(e, "position") else e.localPos()
 
 
-def label(text="", name="dim"):
+def label(text="", name="body"):
     w = QtWidgets.QLabel(text)
     w.setObjectName(name)
     return w
@@ -118,88 +265,245 @@ def line():
     return w
 
 
-def header(title, *right):
-    """A panel's title, and what stands at the right of it. The title is .title."""
-    w = QtWidgets.QFrame()
-    w.setObjectName("panelHeader")
-    w.setFixedHeight(30)
-    row = QtWidgets.QHBoxLayout(w)
-    row.setContentsMargins(12, 2, 8, 2)
-    w.title = label(title, "panelTitle")
-    f = w.title.font()
-    f.setUnderline(True)
-    w.title.setFont(f)
-    w.title.setMinimumHeight(26)    # with the margins, 30: a dock goes by the size hint
-    row.addWidget(w.title)
-    row.addStretch(1)
-    for r in right:
-        row.addWidget(r)
+def button(text, kind="secondary", go=None):
+    w = QtWidgets.QPushButton(text)
+    w.setObjectName(kind)
+    w.setFocusPolicy(Qt.TabFocus)
+    w.setAutoDefault(False)
+    if go:
+        w.clicked.connect(lambda *_: go())
     return w
 
 
-def body(layout):
-    w = QtWidgets.QFrame()
-    w.setObjectName("panelBody")
-    w.setLayout(layout)
+def field(placeholder, changed):
+    w = QtWidgets.QLineEdit()
+    w.setObjectName("field")
+    w.setPlaceholderText(placeholder)
+    w.setFixedHeight(SIZE["field"])
+    w.setClearButtonEnabled(True)
+    w.textChanged.connect(changed)
     return w
 
 
-def dock(window, title, name, layout, area, *right):
-    """A panel that can be moved, closed and opened again. Its header is .head."""
-    d = QtWidgets.QDockWidget(title, window)
-    d.setObjectName(name)
-    d.head = header(title, *right)
-    d.setTitleBarWidget(d.head)
-    d.setWidget(body(layout))
-    window.addDockWidget(area, d)
-    return d
+class Scroll(QtWidgets.QScrollArea):
+    """A scroll area that leaves the keys to the window: the arrows are for the frames."""
+
+    def __init__(self):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.viewport().setObjectName("plain")
+
+    def keyPressEvent(self, e):
+        e.ignore()
+
+
+class Elided(QtWidgets.QWidget):
+    """One line of text that gives way: cut with an ellipsis where there is no room."""
+
+    def __init__(self, text="", size="small", ink="text-muted", align=Qt.AlignLeft):
+        super().__init__()
+        self._text, self._font, self.ink, self.align = text, font(size), ink, align
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
+
+    def text(self):
+        return self._text
+
+    def setText(self, text):
+        if text != self._text:
+            self._text = text
+            self.update()
+
+    def set_ink(self, ink):
+        if ink != self.ink:
+            self.ink = ink
+            self.update()
+
+    def sizeHint(self):
+        return QtCore.QSize(20, QtGui.QFontMetrics(self._font).height())
+
+    minimumSizeHint = sizeHint
+
+    def paintEvent(self, _e):
+        p = QtGui.QPainter(self)
+        p.setFont(self._font)
+        p.setPen(color(self.ink))
+        p.drawText(self.rect(), int(self.align | Qt.AlignVCenter),
+                   p.fontMetrics().elidedText(self._text, Qt.ElideRight, self.width()))
+
+
+class Picture(QtWidgets.QWidget):
+    """An icon that only shows what something is."""
+
+    def __init__(self, name, width=None):
+        super().__init__()
+        self.name = name
+        w, h = icon(name)[1:] if name else (22, 23)
+        self.setFixedSize(width or w, h)
+
+    def set_icon(self, name):
+        if name != self.name:
+            self.name = name
+            self.update()
+
+    def paintEvent(self, _e):
+        if self.name:
+            draw_icon(QtGui.QPainter(self), self.name, self.rect(), 1.0 if self.isEnabled() else 0.4)
+
+
+class IconButton(QtWidgets.QAbstractButton):
+    """A control drawn as an icon. Two icons: off and on. plate: on is a lighter grey behind it."""
+
+    def __init__(self, off, on=None, size=(20, 24), plate=False, checkable=True):
+        super().__init__()
+        self.off, self.on, self.plate = off, on or off, plate
+        self.setCheckable(checkable)
+        self.setFixedSize(*size)
+        self.setFocusPolicy(Qt.TabFocus)
+
+    def set_icons(self, off, on=None):
+        if (off, on or off) != (self.off, self.on):
+            self.off, self.on = off, on or off
+            self.update()
+
+    def paintEvent(self, _e):
+        p = QtGui.QPainter(self)
+        if self.plate and self.isChecked():
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(color("selected"))
+            p.drawRoundedRect(self.rect(), 4, 4)
+        draw_icon(p, self.on if self.isChecked() else self.off, self.rect(), 1.0 if self.isEnabled() else 0.4)
+        draw_focus(p, self)
+
+
+def tick(on=False):
+    w = IconButton("ui/tick-off", "ui/tick-on", (18, 24))
+    w.setChecked(on)
+    return w
+
+
+def chevron(is_open=False):
+    w = IconButton("ui/chevron-closed", "ui/chevron-open", (14, 24))
+    w.setChecked(is_open)
+    return w
+
+
+def _menu_text(w, text, ink="text"):
+    """Text with the chevron that marks a menu, for Combo and MenuButton."""
+    p = QtGui.QPainter(w)
+    p.setFont(w.font())
+    p.setPen(color(ink if w.isEnabled() else "handle-line"))
+    r = w.rect().adjusted(4, 0, -20, 0)
+    p.drawText(r, int(Qt.AlignLeft | Qt.AlignVCenter), p.fontMetrics().elidedText(text, Qt.ElideRight, r.width()))
+    draw_icon(p, "ui/chevron-open", QtCore.QRect(w.width() - 16, 0, 12, w.height()))
+    draw_focus(p, w)
 
 
 class Combo(QtWidgets.QComboBox):
-    """A drop-down with its arrow drawn: a style sheet takes Qt's own away."""
+    """A choice, shown as its text and a chevron."""
 
-    def paintEvent(self, e):
-        super().paintEvent(e)
-        p = QtGui.QPainter(self)
-        p.setRenderHint(QtGui.QPainter.Antialiasing)
-        p.setPen(QtCore.Qt.NoPen)
-        p.setBrush(QtGui.QColor(TEXT_DIM))
-        x, y = self.width() - 11, self.height() / 2 - 1.5
-        p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x - 3.5, y), QtCore.QPointF(x + 3.5, y), QtCore.QPointF(x, y + 4)]))
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(SIZE["button"])
+        self.setFocusPolicy(Qt.TabFocus)
+
+    def paintEvent(self, _e):
+        _menu_text(self, self.currentText())
+
+    def wheelEvent(self, e):
+        e.ignore()
 
 
-class HotNumber(QtWidgets.QDoubleSpinBox):
-    """A blue number: drag it sideways to change it (Shift: faster, Ctrl: finer), click it to type."""
+class MenuButton(QtWidgets.QToolButton):
+    """Opens a menu. Its text can be longer than what fits."""
+
+    def __init__(self, text="", ink="text", most=240):
+        super().__init__()
+        self.ink, self.most = ink, most
+        self.setText(text)
+        self.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.setFixedHeight(SIZE["button"])
+        self.setFocusPolicy(Qt.TabFocus)
+
+    def sizeHint(self):
+        return QtCore.QSize(min(self.most, self.fontMetrics().horizontalAdvance(self.short()) + 26), SIZE["button"])
+
+    minimumSizeHint = sizeHint
+
+    def short(self):
+        """Without what is in brackets at the end: the menu has the whole name."""
+        return re.sub(r"\s*\([^)]*\)$", "", self.text())
+
+    def paintEvent(self, _e):
+        _menu_text(self, self.short(), self.ink)
+
+
+class Number(QtWidgets.QDoubleSpinBox):
+    """A value: drag it sideways to change it (Shift: faster, Ctrl: finer), click it to type.
+    signed: + is written too, as exposures are."""
 
     dragging = QtCore.Signal(bool)
 
-    def __init__(self, low=-10.0, high=10.0, per_pixel=0.02, decimals=2, suffix="", ratio=False):
+    def __init__(self, low=-10.0, high=10.0, per_pixel=0.02, decimals=2, suffix="", ratio=False, signed=False):
         super().__init__()
-        self.setObjectName("hot")
+        self.signed = signed
+        self.setObjectName("number")
+        self.setLocale(QtCore.QLocale.c())      # textFromValue's point
         self.setRange(low, high)
         self.setDecimals(decimals)
         self.setSuffix(suffix)
+        self.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
         self.setFrame(False)
         self.setKeyboardTracking(False)    # typed numbers count when they are finished
-        self.setFocusPolicy(QtCore.Qt.ClickFocus)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Fixed)
+        self.setFocusPolicy(Qt.TabFocus)   # not by a click: Qt would focus it before the press gets to eventFilter
         self.per_pixel = per_pixel
         self.ratio = ratio      # a drag multiplies: twice as much every 100 pixels
         self._from = None       # (x, value) where the mouse went down
         self._dragged = False
         edit = self.lineEdit()
-        edit.setCursor(QtCore.Qt.SizeHorCursor)
-        edit.setContextMenuPolicy(QtCore.Qt.NoContextMenu)
+        edit.setCursor(Qt.SizeHorCursor)
+        edit.setContextMenuPolicy(Qt.NoContextMenu)
         edit.installEventFilter(self)
-        f = edit.font()
-        f.setUnderline(True)
-        edit.setFont(f)
+        edit.setTextMargins(0, 0, -4, 0)    # Qt's own margin: the digits end where other values do
         self.editingFinished.connect(self.clearFocus)    # the window's keys work again
+        self.valueChanged.connect(self._fit)
+        self._fit()
 
-    def sizeHint(self):
-        # Qt's own has room for the largest number, however unlikely that is.
-        return QtCore.QSize(self.fontMetrics().horizontalAdvance("-000.000" + self.suffix()) + 6, super().sizeHint().height())
+    def _fit(self, *_):
+        self.setFixedWidth(max(58, self.fontMetrics().horizontalAdvance(self.text()) + 8))
+
+    def setSpecialValueText(self, text):
+        super().setSpecialValueText(text)
+        self._fit()
+
+    def textFromValue(self, v):
+        text = "%.*f" % (self.decimals(), abs(v))
+        zero = not text.strip("0.")
+        return ("" if zero else "\u2212" if v < 0 else "+" if self.signed else "") + text
+
+    def valueFromText(self, text):
+        if self.specialValueText() and text == self.specialValueText():
+            return self.minimum()
+        try:
+            return float(text.replace(self.suffix(), "").replace("\u2212", "-").replace(",", ".").strip())
+        except ValueError:
+            return self.value()
+
+    def validate(self, text, pos):
+        t = text.replace(self.suffix(), "") if self.suffix() else text
+        t = t.replace("\u2212", "-").replace(",", ".").strip()
+        if self.specialValueText() and text == self.specialValueText():
+            return QtGui.QValidator.Acceptable, text, pos
+        if not re.fullmatch(r"[+-]?\d*\.?\d*", t):
+            return QtGui.QValidator.Invalid, text, pos
+        try:
+            inside = self.minimum() <= float(t) <= self.maximum()
+        except ValueError:
+            inside = False
+        return QtGui.QValidator.Acceptable if inside else QtGui.QValidator.Intermediate, text, pos
 
     def minimumSizeHint(self):
         return QtCore.QSize(40, super().minimumSizeHint().height())
@@ -208,7 +512,7 @@ class HotNumber(QtWidgets.QDoubleSpinBox):
         t = e.type()
         if self.hasFocus() or obj is not self.lineEdit():
             return super().eventFilter(obj, e)     # typing: an ordinary field
-        if t == QtCore.QEvent.MouseButtonPress and e.button() == QtCore.Qt.LeftButton and self.isEnabled():
+        if t == QtCore.QEvent.MouseButtonPress and e.button() == Qt.LeftButton and self.isEnabled():
             self._from, self._dragged = (_pos(e).x(), self.value()), False
             return True
         if t == QtCore.QEvent.MouseMove and self._from:
@@ -217,8 +521,8 @@ class HotNumber(QtWidgets.QDoubleSpinBox):
                 if not self._dragged:
                     self._dragged = True
                     self.dragging.emit(True)
-                k = 10.0 if e.modifiers() & QtCore.Qt.ShiftModifier else 1.0
-                k *= 0.1 if e.modifiers() & QtCore.Qt.ControlModifier else 1.0
+                k = 10.0 if e.modifiers() & Qt.ShiftModifier else 1.0
+                k *= 0.1 if e.modifiers() & Qt.ControlModifier else 1.0
                 v = self._from[1]
                 self.setValue(v * 2.0 ** (dx * k / 100.0) if self.ratio and v > 0 else v + dx * self.per_pixel * k)
             return True
@@ -227,13 +531,13 @@ class HotNumber(QtWidgets.QDoubleSpinBox):
             if self._dragged:
                 self.dragging.emit(False)
             else:
-                self.setFocus(QtCore.Qt.MouseFocusReason)
+                self.setFocus(Qt.MouseFocusReason)
                 self.selectAll()
             return True
         return super().eventFilter(obj, e)
 
     def keyPressEvent(self, e):
-        if e.key() == QtCore.Qt.Key_Escape:     # leave it as it was
+        if e.key() == Qt.Key_Escape:     # leave it as it was
             self.lineEdit().setText(self.textFromValue(self.value()) + self.suffix())
             self.clearFocus()
             return
@@ -243,164 +547,215 @@ class HotNumber(QtWidgets.QDoubleSpinBox):
         e.ignore()      # the wheel scrolls the list
 
 
-class Glyph(QtWidgets.QAbstractButton):
-    """A small drawn switch: "eye", "solo", "twirl" or "lock" (checked: open)."""
-
-    def __init__(self, kind, tip="", checked=False):
-        super().__init__()
-        self.kind = kind
-        self.setCheckable(True)
-        self.setChecked(checked)
-        self.setToolTip(tip)
-        self.setFixedSize(20, 20)
-        self.setFocusPolicy(QtCore.Qt.NoFocus)
-
-    def paintEvent(self, _e):
-        p = QtGui.QPainter(self)
-        p.setRenderHint(QtGui.QPainter.Antialiasing)
-        on, c = self.isChecked(), QtCore.QPointF(10, 10)
-        ink = QtGui.QColor("#f0f0f0" if self.underMouse() else "#b4b4b4")
-        if self.kind == "twirl":
-            p.setPen(QtCore.Qt.NoPen)
-            p.setBrush(ink)
-            pts = [(6, 8), (14, 8), (10, 13)] if on else [(8, 6), (13, 10), (8, 14)]
-            p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(*q) for q in pts]))
-            return
-        if self.kind == "lock":
-            ink = QtGui.QColor(UNLOCKED) if on else ink if self.isEnabled() else QtGui.QColor("#5a5a5a")
-            x = 4.0 if on else 0.0         # open: the shackle stands beside the body
-            shackle = QtGui.QPainterPath(QtCore.QPointF(7 + x, 9.5))
-            shackle.lineTo(7 + x, 6.5)
-            shackle.arcTo(QtCore.QRectF(7 + x, 3.5, 6, 6), 180, -180)
-            shackle.lineTo(13 + x, 7.5 if on else 9.5)
-            p.setPen(QtGui.QPen(ink, 1.6))
-            p.setBrush(QtCore.Qt.NoBrush)
-            p.drawPath(shackle)
-            p.setPen(QtCore.Qt.NoPen)
-            p.setBrush(ink)
-            p.drawRoundedRect(QtCore.QRectF(4, 9.5, 11, 7.5), 1.5, 1.5)
-            return
-        p.setPen(QtGui.QPen(QtGui.QColor(BORDER), 1))
-        p.setBrush(QtGui.QColor("#191919"))
-        p.drawRoundedRect(QtCore.QRectF(1.5, 1.5, 17, 17), 3, 3)
-        if not on:
-            return
-        if self.kind == "solo":
-            p.setPen(QtCore.Qt.NoPen)
-            p.setBrush(QtGui.QColor(ACCENT))
-            p.drawEllipse(c, 4, 4)
-            return
-        path = QtGui.QPainterPath(QtCore.QPointF(4, 10))
-        path.quadTo(10, 3.5, 16, 10)
-        path.quadTo(10, 16.5, 4, 10)
-        p.setPen(QtGui.QPen(ink, 1.2))
-        p.setBrush(QtCore.Qt.NoBrush)
-        p.drawPath(path)
-        p.setBrush(ink)
-        p.drawEllipse(c, 1.6, 1.6)
-
-
-class StopsBar(QtWidgets.QWidget):
-    """Exposure as a bar from the middle (0): drag it anywhere, double-click for 0."""
+class Slider(QtWidgets.QWidget):
+    """A sunken track with a gripped handle. Only the user's changes are signalled. One that
+    goes both ways from 0 stops at 0 when it is dragged near; the arrow keys step past it."""
 
     valueChanged = QtCore.Signal(float)
-    RANGE = 6.0
+    dragging = QtCore.Signal(bool)
+    HANDLE = 12
 
-    def __init__(self, color):
+    def __init__(self, low, high, default=None, step=None, grow=False, decimals=2):
         super().__init__()
-        self.color, self._value, self._from = QtGui.QColor(color), 0.0, None
-        self.setMinimumWidth(80)
-        self.setCursor(QtCore.Qt.SizeHorCursor)
-        self.setToolTip("Drag to change the exposure, double-click for 0")
+        self.base, self.grow = (float(low), float(high)), grow    # grow: wider for a value outside
+        self.low, self.high = self.base
+        self.default, self.step, self.decimals = default, step, decimals
+        self._value, self._grip, self._moved = max(self.low, min(0.0, self.high)), None, False
+        self.setFixedHeight(24)
+        self.setMinimumWidth(40)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
 
     def value(self):
         return self._value
 
     def setValue(self, v):
-        v = max(-10.0, min(10.0, float(v)))
+        v = float(v)
+        if self.grow and self._grip is None:      # not under the mouse
+            k = 1.0
+            while v > self.base[1] * k or v < self.base[0] * k:
+                k *= 10.0
+            self.low, self.high = self.base[0] * k, self.base[1] * k
+        if v != self._value:
+            self._value = v
+        self.update()
+
+    def _room(self):
+        return max(1.0, self.width() - self.HANDLE)
+
+    def _x(self, v):
+        """The left edge of the handle."""
+        return self._room() * (max(self.low, min(self.high, v)) - self.low) / max(1e-9, self.high - self.low)
+
+    def _go(self, v):
+        v = round(max(self.low, min(self.high, v)), self.decimals)
         if v != self._value:
             self._value = v
             self.update()
             self.valueChanged.emit(v)
 
+    def _drag(self, x):
+        if not self._moved:
+            self._moved = True
+            self.dragging.emit(True)
+        v = self.low + (x - self._grip) / self._room() * (self.high - self.low)
+        if self.low < 0 < self.high and abs(self._x(v) - self._x(0.0)) < 5:
+            v = 0.0
+        self._go(v)
+
     def mousePressEvent(self, e):
-        if e.button() == QtCore.Qt.LeftButton:
-            self._from = (_pos(e).x(), self._value)
+        if e.button() != Qt.LeftButton:
+            return super().mousePressEvent(e)
+        x, at = _pos(e).x(), self._x(self._value)
+        self._moved = False
+        if at <= x <= at + self.HANDLE:
+            self._grip = x - at
         else:
-            super().mousePressEvent(e)
+            self._grip = self.HANDLE / 2.0
+            self._drag(x)
 
     def mouseMoveEvent(self, e):
-        if self._from:
-            dx = (_pos(e).x() - self._from[0]) * (0.1 if e.modifiers() & QtCore.Qt.ControlModifier else 1.0)
-            self.setValue(round(self._from[1] + 2 * self.RANGE * dx / max(1, self.width()), 2))
+        if self._grip is not None and (self._moved or abs(_pos(e).x() - self._grip - self._x(self._value)) >= 2):
+            self._drag(_pos(e).x())
 
-    def mouseReleaseEvent(self, _e):
-        self._from = None
+    def mouseReleaseEvent(self, e):
+        if self._grip is not None and e.button() == Qt.LeftButton:
+            self._grip = None
+            if self._moved:
+                self.dragging.emit(False)
 
     def mouseDoubleClickEvent(self, _e):
-        self._from = None
-        self.setValue(0.0)
+        if self.default is not None:
+            self._go(self.default)
+
+    def keyPressEvent(self, e):
+        n = {Qt.Key_Left: -1, Qt.Key_Down: -1, Qt.Key_Right: 1, Qt.Key_Up: 1}.get(e.key())
+        if n is None:
+            return super().keyPressEvent(e)
+        n *= 10 if e.modifiers() & Qt.ShiftModifier else 1
+        self._go(self._value + n * (self.step or (self.high - self.low) / 100.0))
 
     def paintEvent(self, _e):
         p = QtGui.QPainter(self)
-        r = QtCore.QRectF(self.rect()).adjusted(2, 4, -2, -4)
-        dark = QtGui.QColor(self.color)
-        dark.setAlpha(70 if self.isEnabled() else 25)
-        p.fillRect(r, dark)
-        mid = r.center().x()
-        x = mid + max(-1.0, min(1.0, self._value / self.RANGE)) * r.width() / 2
-        fill = QtGui.QColor(self.color)
-        fill.setAlpha(230 if self.isEnabled() else 70)
-        p.fillRect(QtCore.QRectF(min(mid, x), r.top(), abs(x - mid), r.height()), fill)
-        p.fillRect(QtCore.QRectF(mid - 0.5, r.top() - 2, 1, r.height() + 4), QtGui.QColor("#707070"))
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setOpacity(1.0 if self.isEnabled() else 0.4)
+        mid = self.height() / 2.0
+        p.setPen(QtGui.QPen(color("edge"), 1))
+        p.setBrush(color("well"))
+        p.drawRoundedRect(QtCore.QRectF(0.5, mid - 2.5, self.width() - 1, 5), 3, 3)
+        draw_handle(p, self._x(self._value), mid - 9, self.HANDLE, 18)
+        p.setOpacity(1.0)
+        draw_focus(p, self)
 
 
-class StopsRuler(QtWidgets.QWidget):
-    """The scale over the bars."""
+def draw_handle(p, x, y, w, h, grip=True):
+    x = round(x)
+    p.setPen(QtGui.QPen(color("handle-edge"), 1))
+    p.setBrush(color("handle"))
+    p.drawRoundedRect(QtCore.QRectF(x + 0.5, y + 0.5, w - 1, h - 1), 3, 3)
+    p.fillRect(QtCore.QRectF(x + 2, y + 1, w - 4, 1), color("handle-light"))
+    if grip:
+        p.fillRect(QtCore.QRectF(x + w / 2.0 - 0.5, y + h / 2.0 - 4.5, 1, 9), color("handle-line"))
+
+
+class FrameSlider(Slider):
+    """The shot's frames, under the picture while the timeline is closed."""
+
+    def __init__(self, first, last, frame):
+        super().__init__(first, max(first + 1, last), decimals=0)
+        self.setEnabled(last > first)
+        self.setValue(frame)
+
+    def keyPressEvent(self, e):
+        QtWidgets.QWidget.keyPressEvent(self, e)      # Left and Right are the window's: one frame
+
+
+class Swatch(QtWidgets.QAbstractButton):
+    """A colour, to click on."""
+
+    def __init__(self):
+        super().__init__()
+        self._color = QtGui.QColor("#ffffff")
+        self.setFixedHeight(22)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+
+    def set_color(self, rgb):
+        """rgb: as shown on screen, 0 to 1."""
+        self._color = QtGui.QColor.fromRgbF(*[max(0.0, min(1.0, v)) for v in rgb])
+        self.update()
+
+    def name(self):
+        return self._color.name()
 
     def paintEvent(self, _e):
         p = QtGui.QPainter(self)
-        f = p.font()
-        f.setPointSizeF(max(6.0, f.pointSizeF() * 0.85))
-        p.setFont(f)
-        w, h = self.width() - 4, self.height()
-        for s in range(-6, 7):
-            x = 2 + w * (s + 6) / 12.0
-            p.setPen(QtGui.QColor("#707070"))
-            p.drawLine(QtCore.QPointF(x, h - (6 if s % 2 == 0 else 3)), QtCore.QPointF(x, h))
-            if s % 2 == 0 and abs(s) < 6:
-                p.setPen(QtGui.QColor(TEXT_DIM))
-                p.drawText(QtCore.QRectF(x - 20, 0, 40, h - 6), QtCore.Qt.AlignCenter, "%+d" % s if s else "0")
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        p.setOpacity(1.0 if self.isEnabled() else 0.4)
+        p.setPen(QtGui.QPen(color("edge"), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
+        p.fillRect(self.rect().adjusted(3, 5, -3, -5), self._color)
+        p.setOpacity(1.0)
+        draw_focus(p, self)
 
 
-class FrameRuler(QtWidgets.QWidget):
-    """The shot's frames and the one shown: click or drag to go to another."""
+# --- time ---------------------------------------------------------------------
 
-    picked = QtCore.Signal(float)
-    dragging = QtCore.Signal(bool)
+class Span(QtCore.QObject):
+    """The shot's frames and the one shown, for everything that draws them."""
+
+    changed = QtCore.Signal()
 
     def __init__(self, first, last, frame):
         super().__init__()
         self.first, self.last, self.frame = float(first), float(max(first, last)), float(frame)
-        self._down = self._dragged = False
-        self.setMinimumWidth(120)
-        self.setFixedHeight(30)
-        self.setEnabled(self.last > self.first)
-        self.setToolTip("Drag to scrub. Left and Right: one frame, with Shift: ten, Home and End: first and last")
 
     def set_frame(self, frame):
         self.frame = float(frame)
-        self.update()
+        self.changed.emit()
 
-    def _x(self, frame):
-        return 8 + (self.width() - 16) * (frame - self.first) / max(1e-9, self.last - self.first)
+    def x(self, frame, width):
+        return TRACK_PAD + (width - 2 * TRACK_PAD) * (frame - self.first) / max(1e-9, self.last - self.first)
 
-    def frame_at(self, x):
-        f = self.first + (x - 8) / max(1, self.width() - 16) * (self.last - self.first)
+    def at(self, x, width):
+        f = self.first + (x - TRACK_PAD) / max(1, width - 2 * TRACK_PAD) * (self.last - self.first)
         return min(self.last, max(self.first, self.first + round(f - self.first)))
 
+    def draw_playhead(self, p, w, top=0):
+        if self.first <= self.frame <= self.last:
+            p.fillRect(QtCore.QRectF(round(self.x(self.frame, w.width())), top, 1, w.height() - top), color("marker"))
+
+
+class FrameRuler(QtWidgets.QWidget):
+    """The frame numbers over the timeline: click or drag to go to a frame."""
+
+    picked = QtCore.Signal(float)
+    dragging = QtCore.Signal(bool)
+
+    def __init__(self, span):
+        super().__init__()
+        self.span = span
+        self._down = self._dragged = False
+        self.setMinimumWidth(120)
+        self.setFixedHeight(38)
+        self.setEnabled(span.last > span.first)
+        span.changed.connect(self.update)
+        describe(self, "Frames", "Drag to go through the shot. Shift with the arrow keys steps ten, "
+                 "Home and End go to the first and last.", "\u2190 \u2192")
+
+    @property
+    def frame(self):
+        return self.span.frame
+
+    def _x(self, frame):
+        return self.span.x(frame, self.width())
+
+    def frame_at(self, x):
+        return self.span.at(x, self.width())
+
     def mousePressEvent(self, e):
-        if e.button() == QtCore.Qt.LeftButton:
+        if e.button() == Qt.LeftButton:
             self._down, self._dragged = True, False
             self.picked.emit(self.frame_at(_pos(e).x()))
 
@@ -414,53 +769,81 @@ class FrameRuler(QtWidgets.QWidget):
                 self.picked.emit(f)
 
     def mouseReleaseEvent(self, e):
-        if self._down and e.button() == QtCore.Qt.LeftButton:
+        if self._down and e.button() == Qt.LeftButton:
             self._down = False
             if self._dragged:
                 self.dragging.emit(False)
 
     def paintEvent(self, _e):
         p = QtGui.QPainter(self)
-        w, h = self.width(), self.height()
-        p.fillRect(self.rect(), QtGui.QColor(WELL))
-        f = p.font()
-        f.setPointSizeF(max(6.0, f.pointSizeF() * 0.85))
-        p.setFont(f)
-        per = (w - 16) / max(1.0, self.last - self.first)      # pixels per frame
-        room = p.fontMetrics().horizontalAdvance("%d" % self.last) + 16
-        step = next((s * 10 ** k for k in range(9) for s in (1, 2, 5) if s * 10 ** k * per >= room), 10 ** 9)
-        small = next((s for s in (step // 10, step // 5, step // 2, step) if s >= 1 and s * per >= 4), step)
-        n = -int(-self.first // small) * small if small else 0
-        while self.last > self.first and n <= self.last:
-            x, big = self._x(n), n % step == 0
-            p.setPen(QtGui.QColor("#707070"))
-            p.drawLine(QtCore.QPointF(x, h - (9 if big else 5)), QtCore.QPointF(x, h))
-            if big:
-                p.setPen(QtGui.QColor(TEXT_DIM))
-                half = p.fontMetrics().horizontalAdvance("%d" % n) / 2.0 + 1
-                mid = min(w - half, max(half, x))      # whole, also at the ends
-                p.drawText(QtCore.QRectF(mid - 40, 1, 80, h - 11), QtCore.Qt.AlignCenter, "%d" % n)
-            n += small
-        x = self._x(min(self.last, max(self.first, self.frame)))
-        p.setRenderHint(QtGui.QPainter.Antialiasing)
-        p.setPen(QtCore.Qt.NoPen)
-        p.setBrush(QtGui.QColor(ACCENT if self.isEnabled() else "#555555"))
-        p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(*q) for q in (
-            (x - 5, 0), (x + 5, 0), (x + 5, 7), (x, 12), (x - 5, 7))]))
-        p.drawRect(QtCore.QRectF(x - 0.75, 0, 1.5, h))
+        w, h, s = self.width(), self.height(), self.span
+        p.setFont(font("small"))
+        fm = p.fontMetrics()
+        room = fm.horizontalAdvance("%d" % s.last) + 24
+        per = (w - 2 * TRACK_PAD) / max(1.0, s.last - s.first)      # pixels per frame
+        step = next((n * 10 ** k for k in range(9) for n in (1, 2, 5) if n * 10 ** k * per >= max(room, 90)), 10 ** 9)
+        marks = {s.first, s.last}
+        n = -int(-s.first // step) * step
+        while s.last > s.first and n <= s.last:
+            if min(self._x(n) - self._x(s.first), self._x(s.last) - self._x(n)) >= room:
+                marks.add(n)
+            n += step
+        for n in sorted(marks):
+            x = round(self._x(n))
+            p.fillRect(QtCore.QRectF(x, h - 8, 1, 8), color("control-line"))
+            p.setPen(color("text-muted"))
+            text = "%g" % n
+            tw = fm.horizontalAdvance(text)
+            left = x if n == s.first else x - tw if n == s.last else x - tw / 2.0
+            p.drawText(QtCore.QPointF(left, 5 + fm.ascent()), text)
+        if s.first <= s.frame <= s.last:
+            x = round(self._x(s.frame))
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            draw_handle(p, x - 6, h - 14, 13, 12, grip=False)
+            p.fillRect(QtCore.QRectF(x, h - 2, 1, 2), color("marker"))
 
 
-class Swatch(QtWidgets.QWidget):
-    """The label colour of a row."""
+class Track(QtWidgets.QWidget):
+    """One line of the timeline: the layer's bar with its keys, or (nested) the keys of one setting."""
 
-    def __init__(self, color):
+    picked = QtCore.Signal(float)
+
+    def __init__(self, span, kind="bar"):
         super().__init__()
-        self.color = QtGui.QColor(color)
-        self.setFixedSize(14, 20)
+        self.span, self.kind, self.keys, self.selected = span, kind, (), False
+        span.changed.connect(self.update)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+
+    def set_keys(self, keys):
+        if tuple(keys) != self.keys:
+            self.keys = tuple(keys)
+            self.update()
+
+    def mousePressEvent(self, e):
+        x = _pos(e).x()
+        near = min(self.keys, key=lambda k: abs(self.span.x(k, self.width()) - x), default=None)
+        if e.button() == Qt.LeftButton and near is not None and abs(self.span.x(near, self.width()) - x) <= 6:
+            self.picked.emit(near)
+        super().mousePressEvent(e)       # the row is selected too
 
     def paintEvent(self, _e):
         p = QtGui.QPainter(self)
+        w, mid, s = self.width(), self.height() / 2.0, self.span
+        if self.kind == "bar":
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            p.setPen(QtGui.QPen(color("edge"), 1))
+            p.setBrush(color("bar-selected" if self.selected else "bar"))
+            p.drawRoundedRect(QtCore.QRectF(TRACK_PAD + 0.5, mid - 6.5, w - 2 * TRACK_PAD - 1, 13), 3, 3)
+        elif self.kind == "keys":
+            p.fillRect(QtCore.QRectF(TRACK_PAD, int(mid), w - 2 * TRACK_PAD, 1), color("control-line"))
+        s.draw_playhead(p, self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
-        p.setPen(QtCore.Qt.NoPen)
-        p.setBrush(self.color)
-        p.drawRoundedRect(QtCore.QRectF(1, 4, 12, 12), 2, 2)
+        p.setPen(QtGui.QPen(color("handle-edge"), 1))
+        p.setBrush(color("handle-light"))
+        drawn = None
+        for k in self.keys:
+            x = s.x(k, w) + 0.5
+            if s.first <= k <= s.last and (drawn is None or x - drawn >= 5):     # baked keys: not one on the other
+                p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(x - 4, mid), QtCore.QPointF(x, mid - 4),
+                                               QtCore.QPointF(x + 4, mid), QtCore.QPointF(x, mid + 4)]))
+                drawn = x

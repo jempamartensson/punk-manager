@@ -96,7 +96,7 @@ def one():
         for k in range(a.rounds):
             win.rows[group].spin.setValue(1.0 if k % 2 == 0 else -1.0)
             want, worst = brightness(), [0.0]
-            win.rows[group].to_light.click()
+            win.to_light(group)
 
             def step():
                 worst[0] = max(worst[0], abs(brightness() / want - 1))
